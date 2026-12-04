@@ -435,7 +435,7 @@ static dispatch_queue_t PVPosterQueue(void) {
         self.failed = YES;
     }
     BOOL play = requested && self.queue && !self.failed;
-    self.playbackRequested = play;
+    _playbackRequested = play; // Backing ivar: never recurse through this setter.
     if (play) {
         if (self.priming) {
             self.priming = NO; // Cancel BEFORE callbacks can attempt a preroll.

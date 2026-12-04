@@ -533,7 +533,7 @@ static void PVInstallAudioObservers(void) {
     id interruption = [center addObserverForName:AVAudioSessionInterruptionNotification
         object:AVAudioSession.sharedInstance queue:NSOperationQueue.mainQueue
         usingBlock:^(NSNotification *note) {
-            AVAudioSessionInterruptionType type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+            NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
             PVAudioInterrupted = type == AVAudioSessionInterruptionTypeBegan;
             if (!PVAudioInterrupted) {
                 PVAudioConfigured = NO;

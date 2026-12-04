@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>items</key>
+    <array>
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>鹏的灵动岛跳舞</string>
+            <key>footerText</key><string>作者：鹏gg · 适用于 iPhone 14 Pro / iOS 16.3。默认舞者由运行时绘制，无需额外图片。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>label</key><string>启用灵动岛跳舞</string>
+            <key>key</key><string>Enabled</string>
+            <key>default</key><true/>
+            <key>defaults</key><string>com.penggg.islanddance</string>
+            <key>get</key><string>readPreferenceValue:</string>
+            <key>set</key><string>setPreferenceValue:specifier:</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>大小与速度</string>
+            <key>footerText</key><string>大小以点（pt）计；速度为原始动画的倍率。静态图片不受速度影响。预览采用当前大小和速度。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSliderCell</string>
+            <key>label</key><string>大小（12–48 pt）</string>
+            <key>key</key><string>Size</string>
+            <key>default</key><real>26</real>
+            <key>min</key><real>12</real>
+            <key>max</key><real>48</real>
+            <key>showValue</key><true/>
+            <key>defaults</key><string>com.penggg.islanddance</string>
+            <key>get</key><string>readPreferenceValue:</string>
+            <key>set</key><string>setPreferenceValue:specifier:</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSliderCell</string>
+            <key>label</key><string>速度（0.25–3 倍）</string>
+            <key>key</key><string>Speed</string>
+            <key>default</key><real>1</real>
+            <key>min</key><real>0.25</real>
+            <key>max</key><real>3</real>
+            <key>showValue</key><true/>
+            <key>defaults</key><string>com.penggg.islanddance</string>
+            <key>get</key><string>readPreferenceValue:</string>
+            <key>set</key><string>setPreferenceValue:specifier:</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>自定义舞者</string>
+            <key>footerText</key><string>从相册导入 GIF 或静态图片，保留原始文件，不将 GIF 静默转为首帧。限制：文件 ≤32 MiB；每帧宽高 ≤8192；GIF ≤120 帧；解码画布宽×高×帧数 ≤3200 万像素（按最大画布保守计，静态图同样适用）。其他多帧格式不支持。超限会明确拒绝且保留旧舞者。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSButtonCell</string>
+            <key>label</key><string>从相册导入 GIF / 图片</string>
+            <key>action</key><string>importAsset</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSButtonCell</string>
+            <key>label</key><string>预览已选 GIF / 图片</string>
+            <key>action</key><string>previewAsset</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSButtonCell</string>
+            <key>label</key><string>恢复默认跳舞小人</string>
+            <key>action</key><string>resetAsset</string>
+        </dict>
+    </array>
+    <key>title</key><string>鹏的灵动岛跳舞</string>
+</dict>
+</plist>

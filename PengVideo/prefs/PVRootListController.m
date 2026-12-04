@@ -23,6 +23,15 @@ static NSError *PVError(NSString *message) {
                           userInfo:@{NSLocalizedDescriptionKey: message ?: @"操作失败"}];
 }
 
+static NSString *PVOwnedVideoPath(id value, NSString *slot) {
+    if (![value isKindOfClass:NSString.class] ||
+        ![[value stringByDeletingLastPathComponent] isEqualToString:PVVideoDirectory]) return nil;
+    NSString *name = [value lastPathComponent];
+    BOOL legacy = [name isEqualToString:[slot stringByAppendingString:@".mp4"]];
+    BOOL current = [name hasPrefix:[slot stringByAppendingString:@"-"]] && [name hasSuffix:@".mp4"];
+    return legacy || current ? value : nil;
+}
+
 static NSDictionary *PVReadPreferences(void) {
     @synchronized ([PVRootListController class]) {
         NSMutableDictionary *values = [PVDefaults() mutableCopy];
@@ -46,6 +55,24 @@ static BOOL PVWritePreference(NSString *key, id value, NSError **error) {
             CFSTR("com.penggg.lockvideo/Reload"), NULL, NULL, true);
         return YES;
     }
+}
+
+// iOS 16-compatible asynchronous preset probing; never block the Settings UI.
+static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NSUInteger index,
+                                void (^completion)(AVAssetExportSession *)) {
+    if (index >= presets.count) { completion(nil); return; }
+    NSString *preset = presets[index];
+    [AVAssetExportSession determineCompatibilityOfExportPreset:preset withAsset:asset
+        outputFileType:AVFileTypeMPEG4 completionHandler:^(BOOL compatible) {
+            if (compatible) {
+                AVAssetExportSession *session = [[AVAssetExportSession alloc] initWithAsset:asset presetName:preset];
+                if (session && [session.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
+                    completion(session);
+                    return;
+                }
+            }
+            PVFindExportSession(asset, presets, index + 1, completion);
+        }];
 }
 
 @interface PVRootListController ()
@@ -229,17 +256,9 @@ static BOOL PVWritePreference(NSString *key, id value, NSError **error) {
             });
             return;
         }
-        NSArray<NSString *> *compatible = [AVAssetExportSession exportPresetsCompatibleWithAsset:asset];
-        AVAssetExportSession *session = nil;
-        for (NSString *preset in @[AVAssetExportPreset1920x1080, AVAssetExportPresetHighestQuality,
-                                   AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality]) {
-            if (![compatible containsObject:preset]) continue;
-            AVAssetExportSession *candidate = [[AVAssetExportSession alloc] initWithAsset:asset presetName:preset];
-            if ([candidate.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
-                session = candidate;
-                break;
-            }
-        }
+        PVFindExportSession(asset, @[AVAssetExportPreset1920x1080, AVAssetExportPresetHighestQuality,
+                                      AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality], 0,
+            ^(AVAssetExportSession *session) {
         if (!session) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self finishImport:token error:PVError(@"系统无法将此视频转换为 MP4，请选择其他视频。")];
@@ -264,9 +283,12 @@ static BOOL PVWritePreference(NSString *key, id value, NSError **error) {
                 __strong typeof(weakSelf) strongSelf = weakSelf;
                 if (!strongSelf || ![strongSelf.operationID isEqualToString:token]) { [timer invalidate]; return; }
                 strongSelf.busyStatus = [NSString stringWithFormat:@"正在转换 %.0f%%", session.progress * 100.0f];
-                PSSpecifier *status = [strongSelf specifierForID:
-                    [strongSelf.importSlot stringByAppendingString:@"Status"]];
-                if (status) [strongSelf reloadSpecifier:status];
+                PSSpecifier *group = [strongSelf specifierForID:
+                    [strongSelf.importSlot stringByAppendingString:@"Group"]];
+                if (group) {
+                    [group setProperty:strongSelf.busyStatus forKey:@"footerText"];
+                    [strongSelf reloadSpecifier:group];
+                }
             }];
             [session exportAsynchronouslyWithCompletionHandler:^{
                 if (session.status != AVAssetExportSessionStatusCompleted) {
@@ -285,11 +307,13 @@ static BOOL PVWritePreference(NSString *key, id value, NSError **error) {
                 });
             }];
         });
+        }); // PVFindExportSession
     });
 }
 
 - (void)installExportAtURL:(NSURL *)url slot:(NSString *)slot token:(NSString *)token {
-    NSString *destination = [PVVideoDirectory stringByAppendingPathComponent:[slot stringByAppendingString:@".mp4"]];
+    NSString *destination = [PVVideoDirectory stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"%@-%@.mp4", slot, token]];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
         NSFileManager *fm = NSFileManager.defaultManager;
@@ -299,7 +323,14 @@ static BOOL PVWritePreference(NSString *key, id value, NSError **error) {
             ok = NO;
             error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
         }
-        if (ok) ok = PVWritePreference([slot stringByAppendingString:@"Path"], destination, &error);
+        NSString *key = [slot stringByAppendingString:@"Path"];
+        NSString *previous = PVOwnedVideoPath(PVReadPreferences()[key], slot);
+        if (ok) {
+            ok = PVWritePreference(key, destination, &error);
+            if (!ok) [fm removeItemAtPath:destination error:NULL];
+            else if (previous && ![previous isEqualToString:destination])
+                [fm removeItemAtPath:previous error:NULL];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self finishImport:token error:ok ? nil : (error ?: PVError(@"无法保存视频。"))];
         });
@@ -335,11 +366,11 @@ static BOOL PVWritePreference(NSString *key, id value, NSError **error) {
     [alert addAction:[UIAlertAction actionWithTitle:@"清除" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         typeof(self) strongSelf = weakSelf;
         NSError *error = nil;
-        NSString *path = [PVVideoDirectory stringByAppendingPathComponent:[slot stringByAppendingString:@".mp4"]];
-        BOOL ok = YES;
-        if ([NSFileManager.defaultManager fileExistsAtPath:path])
+        NSString *key = [slot stringByAppendingString:@"Path"];
+        NSString *path = PVOwnedVideoPath(PVReadPreferences()[key], slot);
+        BOOL ok = PVWritePreference(key, @"", &error);
+        if (ok && path && [NSFileManager.defaultManager fileExistsAtPath:path])
             ok = [NSFileManager.defaultManager removeItemAtPath:path error:&error];
-        if (ok) ok = PVWritePreference([slot stringByAppendingString:@"Path"], @"", &error);
         [strongSelf refreshImportUI];
         if (!ok) [strongSelf showError:error];
     }]];

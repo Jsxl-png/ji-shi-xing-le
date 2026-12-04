@@ -1,0 +1,57 @@
+name: Build Peng Lock Video Rootless
+
+on:
+  push:
+    paths:
+      - 'PengVideo/**'
+      - '.github/workflows/video.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: peng-video-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      THEOS: ${{ github.workspace }}/theos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: brew install ldid xz dpkg make
+      - name: Install Theos and SDK
+        run: |
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
+          git clone --depth=1 https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
+          cp -R "$RUNNER_TEMP/theos-sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+      - name: Compile and package
+        working-directory: PengVideo
+        run: |
+          gmake clean package FINALPACKAGE=1
+          DEB=$(ls packages/*.deb | head -1)
+          dpkg-deb --info "$DEB"
+          mkdir -p "$RUNNER_TEMP/peng-video-check"
+          dpkg-deb -x "$DEB" "$RUNNER_TEMP/peng-video-check"
+          ROOT="$RUNNER_TEMP/peng-video-check/var/jb"
+          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib"
+          test -f "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs"
+          test -f "$ROOT/Library/PreferenceLoader/Preferences/PengLockVideo.plist"
+          lipo "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib" -verify_arch arm64 arm64e
+          lipo "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs" -verify_arch arm64 arm64e
+          shasum -a 256 packages/*.deb > packages/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PengLockVideo-rootless
+          path: |
+            PengVideo/packages/*.deb
+            PengVideo/packages/SHA256SUMS
+      - name: Publish experimental build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="peng-video-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" PengVideo/packages/*.deb PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 0.1.0 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。面向 iPhone 14 Pro / iOS 16.3 / Dopamine Rootless。锁屏与桌面视频、独立视频音量、相册导入。已在 Actions 编译及校验 arm64/arm64e 与 var/jb 布局，尚未真机验证。请勿视为已保证兼容的稳定版。"

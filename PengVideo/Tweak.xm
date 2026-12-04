@@ -64,6 +64,7 @@ static BOOL PVBool(NSDictionary *dictionary, NSString *key, BOOL fallback) {
     return [value respondsToSelector:@selector(boolValue)] ? [value boolValue] : fallback;
 }
 static NSString *PVPath(id value, NSString *fallback) {
+    if ([value isKindOfClass:NSString.class] && [value length] == 0) return @"";
     return [value isKindOfClass:NSString.class] && [value isAbsolutePath] ? value : fallback;
 }
 static id PVSharedObject(NSString *className) {

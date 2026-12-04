@@ -1,0 +1,9 @@
+Package: com.penggg.lockvideo
+Name: 鹏的锁屏视频
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Lock Screen and Home Screen video wallpaper with separate volume and Photos import. Experimental iOS 16 rootless build.
+Maintainer: 鹏gg
+Author: 鹏gg
+Section: Tweaks
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader

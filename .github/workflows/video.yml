@@ -31,7 +31,7 @@ jobs:
       - name: Compile and package
         working-directory: PengVideo
         run: |
-          python3 -c 'import pathlib; s=pathlib.Path("Tweak.xm").read_text(); c=s.split("%ctor {",1)[1]; assert "mainScreen" not in s; assert all(x not in c for x in ["PVApplyConfiguration(","PVInstallAudioObservers(","PVRefreshSystemState(","PVReconcile(","dispatch_async("]); assert s.count("initWithFrame:CGRectZero")==3; assert "PVLaunchObserved" in s and "PVRuntimeInitializing" in s and "PVRuntimeReady" in s; print("Launch-safety source regression checks passed")'
+          python3 -c 'import pathlib; s=pathlib.Path("Tweak.xm").read_text(); c=s.split("%ctor {",1)[1]; assert "mainScreen" not in s; assert all(x not in c for x in ["PVApplyConfiguration(","PVInstallAudioObservers(","PVRefreshSystemState(","PVReconcile(","dispatch_async("]); assert s.count("initWithFrame:CGRectZero")==3; assert "PVLaunchObserved" in s and "PVRuntimeInitializing" in s and "PVRuntimeReady" in s; assert "PVBeginControlDismissal" in s and "PVControlVisible && !PVControlDisappearing" in s; assert "_playbackRequested == play" in s; assert "[player seekToTime:kCMTimeZero" not in s; assert "AVLayerVideoGravityResizeAspect;" in s and "UIViewContentModeScaleAspectFit" in s; assert "surface.homeWallpaperBranch = branch;" in s; assert "audioReady ? PVAudioRevision : 0" in s; print("Launch/transition/aspect-fit source regression checks passed")'
           gmake clean package FINALPACKAGE=1
           DEB=$(ls packages/*.deb | head -1)
           dpkg-deb --info "$DEB"
@@ -43,11 +43,11 @@ jobs:
           test -f "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist"
           test "$(plutil -extract NSPrincipalClass raw -o - "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist")" = PVRootListController
           plutil -extract items xml1 -o /dev/null "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Root.plist"
-          python3 -c 'import pathlib,plistlib,sys; r=pathlib.Path(sys.argv[1]); p=r/"Library/PreferenceBundles/PengVideoPrefs.bundle"; items=plistlib.loads((p/"Root.plist").read_bytes())["items"]; assert len(items)==20; actions={i["action"] for i in items if "action" in i}; expected={op+s+"Video" for op in ["import","preview","clear"] for s in ["Lock","Home","Control"]}; assert expected <= actions; b=(p/"PengVideoPrefs").read_bytes(); assert all(a.encode() in b for a in expected); print("20 settings items and 9 video actions verified")' "$ROOT"
+          python3 -c 'import pathlib,plistlib,sys; r=pathlib.Path(sys.argv[1]); p=r/"Library/PreferenceBundles/PengVideoPrefs.bundle"; items=plistlib.loads((p/"Root.plist").read_bytes())["items"]; assert len(items)>=20; actions={i["action"] for i in items if "action" in i}; expected={op+s+"Video" for op in ["import","preview","clear"] for s in ["Lock","Home","Control"]}; assert expected <= actions; b=(p/"PengVideoPrefs").read_bytes(); assert all(a.encode() in b for a in actions); assert b"PVVideoLibraryController" in b; assert plistlib.loads((p/"Info.plist").read_bytes())["CFBundleShortVersionString"]=="0.2.2"; print("Settings actions, multi-video library and version 0.2.2 verified")' "$ROOT"
           test -f "$ROOT/Library/PreferenceLoader/Preferences/PengLockVideo.plist"
           lipo "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib" -verify_arch arm64 arm64e
           lipo "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs" -verify_arch arm64 arm64e
-          python3 -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); assert b"mainScreen\0" not in b; assert b"Launch-safe runtime ready (0.2.1)" in b; print("0.2.1 startup marker and absent mainScreen selector verified")' "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib"
+          python3 -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); assert b"mainScreen\0" not in b; assert b"Launch-safe runtime ready" in b; assert b"AVLayerVideoGravityResizeAspect" in b; print("Startup safety and aspect-fit video support verified")' "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib"
           shasum -a 256 packages/*.deb > packages/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
@@ -62,4 +62,4 @@ jobs:
           TAG="peng-video-build-${GITHUB_RUN_NUMBER}"
           DEB=$(printf '%s\n' PengVideo/packages/*.deb)
           VERSION=$(dpkg-deb -f "$DEB" Version)
-          gh release create "$TAG" "$DEB" PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 ${VERSION} · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。0.2.1 修复注销后安全模式：移除动态库初始化时的 UIScreen.mainScreen 访问，改用宿主尺寸；启动完成后才初始化界面、播放器与音频观察，早期回调仅记录状态；销毁不再触发预热 setter。保留锁屏、桌面、控制中心三路独立视频、音量、相册导入和设置预览。请停用并替换有启动缺陷的 0.2.0/build-10。Actions 已编译并检查 arm64/arm64e、设置面板、var/jb 和启动修复标记。尚未完成目标真机验证，不保证其他兼容性或绝对零延迟。"
+          gh release create "$TAG" "$DEB" PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 ${VERSION} · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。0.2.2：控制中心收起时停止并隐藏视频，减少回桌面残帧；复用播放器与播放位置，减少重复播放暂停、预热和层级扫描；主屏幕等比完整显示不裁剪；锁屏、桌面、控制中心分别有多视频列表，可保留导入、切换、预览和删除；视频位于原壁纸上方、交互内容下方。保留0.2.1启动门禁修复，请勿使用有启动缺陷的0.2.0/build-10。Actions实际编译并检查arm64/arm64e、设置面板、var/jb和启动安全标记。尚未目标真机实测，不保证所有插件兼容或绝对零延迟。"

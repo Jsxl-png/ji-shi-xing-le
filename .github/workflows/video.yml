@@ -42,6 +42,7 @@ jobs:
           test -f "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist"
           test "$(plutil -extract NSPrincipalClass raw -o - "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist")" = PVRootListController
           plutil -extract items xml1 -o /dev/null "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Root.plist"
+          python3 -c 'import pathlib,plistlib,sys; r=pathlib.Path(sys.argv[1]); p=r/"Library/PreferenceBundles/PengVideoPrefs.bundle"; items=plistlib.loads((p/"Root.plist").read_bytes())["items"]; assert len(items)==20; actions={i["action"] for i in items if "action" in i}; expected={op+s+"Video" for op in ["import","preview","clear"] for s in ["Lock","Home","Control"]}; assert expected <= actions; b=(p/"PengVideoPrefs").read_bytes(); assert all(a.encode() in b for a in expected); print("20 settings items and 9 video actions verified")' "$ROOT"
           test -f "$ROOT/Library/PreferenceLoader/Preferences/PengLockVideo.plist"
           lipo "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib" -verify_arch arm64 arm64e
           lipo "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs" -verify_arch arm64 arm64e
@@ -57,4 +58,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="peng-video-build-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" PengVideo/packages/*.deb PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 0.1.0 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。面向 iPhone 14 Pro / iOS 16.3 / Dopamine Rootless。锁屏与桌面视频、独立视频音量、相册导入。已在 Actions 编译及校验 arm64/arm64e 与 var/jb 布局，尚未真机验证。请勿视为已保证兼容的稳定版。"
+          DEB=$(printf '%s\n' PengVideo/packages/*.deb)
+          VERSION=$(dpkg-deb -f "$DEB" Version)
+          gh release create "$TAG" "$DEB" PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 ${VERSION} · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。面向 iPhone 14 Pro / iOS 16.3 / Dopamine Rootless。视频优先显示修复：视频首帧封面缓存、播放预热、提前挂载并维持壁纸层级；新增设置内查看已导入的视频，新增控制中心独立视频背景、导入及音量；锁屏与桌面独立音量及相册导入。已在 Actions 编译及校验 arm64/arm64e、设置面板元信息与 var/jb 布局，尚未对更新内容完成真机验证，不保证绝对零延迟。"

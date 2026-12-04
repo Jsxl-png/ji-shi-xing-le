@@ -29,7 +29,8 @@ jobs:
           export THEOS="$HOME/theos"
           export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
           cd IslandDance
-          make clean package FINALPACKAGE=1
+          test -d "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
+          make clean package FINALPACKAGE=1 SDKVERSION=16.5
       - name: Verify real package
         run: |
           DEB=$(ls IslandDance/packages/com.penggg.islanddance_*.deb | head -1)

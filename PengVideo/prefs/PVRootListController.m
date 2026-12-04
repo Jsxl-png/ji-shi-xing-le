@@ -1,6 +1,7 @@
 #import "PVRootListController.h"
 #import <Preferences/PSSpecifier.h>
 #import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <sys/stat.h>
@@ -13,9 +14,9 @@ static NSString * const PVVideoDirectory = @"/var/mobile/Library/PengLockVideo";
 static NSString * const PVErrorDomain = @"com.penggg.lockvideo.import";
 
 static NSDictionary *PVDefaults(void) {
-    return @{@"enabled": @YES, @"lockEnabled": @YES, @"homeEnabled": @YES,
-             @"lockVolume": @0.0f, @"homeVolume": @0.0f,
-             @"lockPath": @"", @"homePath": @""};
+    return @{@"enabled": @YES, @"lockEnabled": @YES, @"homeEnabled": @YES, @"controlEnabled": @YES,
+             @"lockVolume": @0.0f, @"homeVolume": @0.0f, @"controlVolume": @0.0f,
+             @"lockPath": @"", @"homePath": @"", @"controlPath": @""};
 }
 
 static NSError *PVError(NSString *message) {
@@ -57,6 +58,28 @@ static BOOL PVWritePreference(NSString *key, id value, NSError **error) {
     }
 }
 
+// Decode a small cover frame BEFORE committing the new video path. SpringBoard
+// can show this video frame immediately while its AVPlayer prepares the movie.
+static BOOL PVCreatePoster(NSURL *videoURL, NSString *posterPath, NSError **error) {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:videoURL options:nil];
+    AVAssetImageGenerator *generator = [[AVAssetImageGenerator alloc] initWithAsset:asset];
+    generator.appliesPreferredTrackTransform = YES;
+    generator.maximumSize = CGSizeMake(1080, 1920);
+    CGImageRef frame = [generator copyCGImageAtTime:kCMTimeZero actualTime:NULL error:error];
+    if (!frame) return NO;
+    UIImage *image = [UIImage imageWithCGImage:frame];
+    CGImageRelease(frame);
+    NSData *data = UIImageJPEGRepresentation(image, 0.85);
+    if (!data) {
+        if (error) *error = PVError(@"无法生成视频首帧，请选择其他视频。");
+        return NO;
+    }
+    if (![data writeToFile:posterPath
+        options:(NSDataWritingAtomic | NSDataWritingFileProtectionNone) error:error]) return NO;
+    chmod(posterPath.fileSystemRepresentation, 0644);
+    return YES;
+}
+
 // iOS 16-compatible asynchronous preset probing; never block the Settings UI.
 static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NSUInteger index,
                                 void (^completion)(AVAssetExportSession *)) {
@@ -74,6 +97,26 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
             PVFindExportSession(asset, presets, index + 1, completion);
         }];
 }
+
+@interface PVPreviewController : AVPlayerViewController
+@end
+@implementation PVPreviewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pauseForResignActive:)
+        name:UIApplicationWillResignActiveNotification object:nil];
+}
+- (void)pauseForResignActive:(__unused NSNotification *)notification {
+    [self.player pause];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [self.player pause];
+    [super viewWillDisappear:animated];
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+@end
 
 @interface PVRootListController ()
 @property (nonatomic, copy) NSString *operationID;
@@ -138,12 +181,20 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 
 - (void)refreshImportUI {
     if (!_specifiers) return;
-    for (NSString *identifier in @[@"importLock", @"clearLock", @"importHome", @"clearHome"]) {
+    for (NSString *identifier in @[@"importLock", @"clearLock", @"importHome", @"clearHome", @"importControl", @"clearControl"]) {
         PSSpecifier *specifier = [self specifierForID:identifier];
         [specifier setProperty:@(self.operationID == nil) forKey:@"enabled"];
         [self reloadSpecifier:specifier];
     }
-    for (NSString *slot in @[@"lock", @"home"]) {
+    NSDictionary *preferences = PVReadPreferences();
+    for (NSString *slot in @[@"lock", @"home", @"control"]) {
+        NSString *capitalized = [slot capitalizedString];
+        PSSpecifier *preview = [self specifierForID:[@"preview" stringByAppendingString:capitalized]];
+        NSString *path = preferences[[slot stringByAppendingString:@"Path"]];
+        BOOL available = [path isKindOfClass:NSString.class] && path.length > 0 &&
+                         [NSFileManager.defaultManager isReadableFileAtPath:path];
+        [preview setProperty:@(self.operationID == nil && available) forKey:@"enabled"];
+        [self reloadSpecifier:preview];
         PSSpecifier *group = [self specifierForID:[slot stringByAppendingString:@"Group"]];
         [group setProperty:slot forKey:@"slot"];
         NSString *status = [self videoStatusForSpecifier:group];
@@ -164,8 +215,30 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 
 - (void)importLockVideo { [self beginImportForSlot:@"lock"]; }
 - (void)importHomeVideo { [self beginImportForSlot:@"home"]; }
+- (void)importControlVideo { [self beginImportForSlot:@"control"]; }
 - (void)clearLockVideo { [self confirmClearSlot:@"lock"]; }
 - (void)clearHomeVideo { [self confirmClearSlot:@"home"]; }
+- (void)clearControlVideo { [self confirmClearSlot:@"control"]; }
+- (void)previewLockVideo { [self previewVideoForSlot:@"lock"]; }
+- (void)previewHomeVideo { [self previewVideoForSlot:@"home"]; }
+- (void)previewControlVideo { [self previewVideoForSlot:@"control"]; }
+
+- (void)previewVideoForSlot:(NSString *)slot {
+    if (self.operationID || self.presentedViewController) return;
+    NSDictionary *preferences = PVReadPreferences();
+    NSString *path = preferences[[slot stringByAppendingString:@"Path"]];
+    if (![path isKindOfClass:NSString.class] || path.length == 0 ||
+        ![NSFileManager.defaultManager isReadableFileAtPath:path]) {
+        [self showError:PVError(@"请先导入对应视频，再点查看视频。")];
+        return;
+    }
+    PVPreviewController *preview = [PVPreviewController new];
+    preview.player = [AVPlayer playerWithURL:[NSURL fileURLWithPath:path]];
+    preview.showsPlaybackControls = YES;
+    preview.allowsPictureInPicturePlayback = NO;
+    preview.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:preview animated:YES completion:^{ [preview.player play]; }];
+}
 
 - (void)beginImportForSlot:(NSString *)slot {
     if (self.operationID || self.presentedViewController) return;
@@ -314,11 +387,13 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 - (void)installExportAtURL:(NSURL *)url slot:(NSString *)slot token:(NSString *)token {
     NSString *destination = [PVVideoDirectory stringByAppendingPathComponent:
         [NSString stringWithFormat:@"%@-%@.mp4", slot, token]];
+    NSString *poster = [destination stringByAppendingString:@".poster.jpg"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
         NSFileManager *fm = NSFileManager.defaultManager;
         NSDictionary *attributes = @{NSFilePosixPermissions: @0644, NSFileProtectionKey: NSFileProtectionNone};
         BOOL ok = [fm setAttributes:attributes ofItemAtPath:url.path error:&error];
+        if (ok) ok = PVCreatePoster(url, poster, &error);
         if (ok && rename(url.fileSystemRepresentation, destination.fileSystemRepresentation) != 0) {
             ok = NO;
             error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
@@ -328,9 +403,12 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
         if (ok) {
             ok = PVWritePreference(key, destination, &error);
             if (!ok) [fm removeItemAtPath:destination error:NULL];
-            else if (previous && ![previous isEqualToString:destination])
+            else if (previous && ![previous isEqualToString:destination]) {
                 [fm removeItemAtPath:previous error:NULL];
+                [fm removeItemAtPath:[previous stringByAppendingString:@".poster.jpg"] error:NULL];
+            }
         }
+        if (!ok) [fm removeItemAtPath:poster error:NULL];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self finishImport:token error:ok ? nil : (error ?: PVError(@"无法保存视频。"))];
         });
@@ -357,7 +435,8 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 
 - (void)confirmClearSlot:(NSString *)slot {
     if (self.operationID || self.presentedViewController) return;
-    NSString *title = [slot isEqualToString:@"lock"] ? @"清除锁屏视频？" : @"清除主屏幕视频？";
+    NSDictionary *titles = @{@"lock": @"清除锁屏视频？", @"home": @"清除主屏幕视频？", @"control": @"清除控制中心视频？"};
+    NSString *title = titles[slot] ?: @"清除视频？";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
         message:@"只删除插件导入的副本，不会删除相册中的原视频。"
         preferredStyle:UIAlertControllerStyleAlert];
@@ -369,8 +448,11 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
         NSString *key = [slot stringByAppendingString:@"Path"];
         NSString *path = PVOwnedVideoPath(PVReadPreferences()[key], slot);
         BOOL ok = PVWritePreference(key, @"", &error);
-        if (ok && path && [NSFileManager.defaultManager fileExistsAtPath:path])
-            ok = [NSFileManager.defaultManager removeItemAtPath:path error:&error];
+        if (ok && path) {
+            if ([NSFileManager.defaultManager fileExistsAtPath:path])
+                ok = [NSFileManager.defaultManager removeItemAtPath:path error:&error];
+            [NSFileManager.defaultManager removeItemAtPath:[path stringByAppendingString:@".poster.jpg"] error:NULL];
+        }
         [strongSelf refreshImportUI];
         if (!ok) [strongSelf showError:error];
     }]];

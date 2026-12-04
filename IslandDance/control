@@ -1,0 +1,9 @@
+Package: com.penggg.islanddance
+Name: 鹏的灵动岛跳舞
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Replace the compact Dynamic Island Now Playing waveform with a dancing figure or imported GIF/image. Experimental iOS 16 rootless build.
+Maintainer: 鹏gg
+Author: 鹏gg
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 16.0)

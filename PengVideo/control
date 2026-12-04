@@ -1,6 +1,6 @@
 Package: com.penggg.lockvideo
 Name: 鹏的锁屏视频
-Version: 0.2.1
+Version: 0.2.2
 Architecture: iphoneos-arm64
 Description: Lock Screen, Home Screen and Control Center video backgrounds with independent volume, Photos import and Settings preview. Experimental iOS 16 rootless build.
 Maintainer: 鹏gg

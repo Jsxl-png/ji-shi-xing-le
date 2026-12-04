@@ -49,8 +49,8 @@ jobs:
             test -f "$PREFS/PengMagnifierPrefs"
             test -f "$PREFS/Info.plist"
             test -f "$PREFS/Root.plist"
-            xcrun lipo -verify_arch arm64 arm64e "$TWEAK"
-            xcrun lipo -verify_arch arm64 arm64e "$PREFS/PengMagnifierPrefs"
+            xcrun lipo "$TWEAK" -verify_arch arm64 arm64e
+            xcrun lipo "$PREFS/PengMagnifierPrefs" -verify_arch arm64 arm64e
             rm -rf "$PACKAGE_ROOT"
           done
       - uses: actions/upload-artifact@v4

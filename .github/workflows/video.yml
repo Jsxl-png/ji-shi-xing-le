@@ -39,6 +39,9 @@ jobs:
           ROOT="$RUNNER_TEMP/peng-video-check/var/jb"
           test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib"
           test -f "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs"
+          test -f "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist"
+          test "$(plutil -extract NSPrincipalClass raw -o - "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist")" = PVRootListController
+          plutil -extract items xml1 -o /dev/null "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Root.plist"
           test -f "$ROOT/Library/PreferenceLoader/Preferences/PengLockVideo.plist"
           lipo "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib" -verify_arch arm64 arm64e
           lipo "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs" -verify_arch arm64 arm64e

@@ -237,7 +237,10 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
     preview.showsPlaybackControls = YES;
     preview.allowsPictureInPicturePlayback = NO;
     preview.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:preview animated:YES completion:^{ [preview.player play]; }];
+    [self presentViewController:preview animated:YES completion:^{
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+            self.presentedViewController == preview) [preview.player play];
+    }];
 }
 
 - (void)beginImportForSlot:(NSString *)slot {

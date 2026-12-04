@@ -50,6 +50,7 @@ static id PVActiveObserver;
 @property(nonatomic) BOOL observingLooper;
 @property(nonatomic) BOOL observingLayer;
 @property(nonatomic) BOOL playbackRequested;
+@property(nonatomic) NSUInteger appliedAudioRevision;
 @property(nonatomic) BOOL hasDisplayedFrame;
 @property(nonatomic) BOOL didPrewarm;
 @property(nonatomic) BOOL priming;
@@ -57,8 +58,10 @@ static id PVActiveObserver;
 @property(nonatomic, weak) UIView *mountRoot;
 @property(nonatomic, weak) UIView *mountHost;
 @property(nonatomic, weak) UIView *mountAnchor;
+@property(nonatomic, weak) UIView *homeWallpaperBranch; // Preserve the verified wrapper independently of order.
 @property(nonatomic) NSUInteger rootChildCount;
 @property(nonatomic) NSUInteger mountChildCount;
+@property(nonatomic) NSUInteger mountOrderSignature;
 @property(nonatomic, weak) UIView *mountForeground;
 @property(nonatomic) NSTimeInterval nextHostSearch;
 @property(nonatomic) BOOL repairingOrder;
@@ -82,6 +85,7 @@ static float PVLockVolume = 0, PVHomeVolume = 0, PVControlVolume = 0;
 static NSString *PVLockPath, *PVHomePath, *PVControlPath;
 static BOOL PVHomeVisible = NO, PVCoverVisible = NO, PVControlVisible = NO;
 static BOOL PVControlDisappearing = NO;
+static NSUInteger PVControlDismissalGeneration;
 static __weak id PVControlStateController;
 static BOOL PVLocked = YES, PVScreenOn = NO;
 static int PVDisplayToken = NOTIFY_TOKEN_INVALID;
@@ -89,6 +93,8 @@ static int PVBlankToken = NOTIFY_TOKEN_INVALID;
 static int PVLockToken = NOTIFY_TOKEN_INVALID;
 static int PVReloadToken = NOTIFY_TOKEN_INVALID;
 static BOOL PVAudioConfigured = NO;
+static CFTimeInterval PVNextAudioConfigurationAttempt = 0;
+static NSUInteger PVAudioRevision = 1; // Only settings/route/interruption events invalidate audio.
 static BOOL PVAudioInterrupted = NO, PVAudioResumeAllowed = YES;
 static int PVFrontmostToken = NOTIFY_TOKEN_INVALID;
 static dispatch_source_t PVPlaybackWatchdog;
@@ -157,6 +163,10 @@ static BOOL PVConfigureAudio(void) {
     if (!PVRuntimeReady) return NO;
     AVAudioSession *session = AVAudioSession.sharedInstance;
     if (PVAudioConfigured && [session.category isEqualToString:AVAudioSessionCategoryAmbient]) return YES;
+    // A transient activation failure must recover, but never retry on every layout/KVO callback.
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now < PVNextAudioConfigurationAttempt) return NO;
+    PVNextAudioConfigurationAttempt = now + 1.0;
     NSError *error = nil;
     BOOL ok = [session setCategory:AVAudioSessionCategoryAmbient
                               mode:AVAudioSessionModeDefault
@@ -168,6 +178,7 @@ static BOOL PVConfigureAudio(void) {
                                  mode:AVAudioSessionModeDefault options:0 error:&error];
     if (ok) ok = [session setActive:YES error:&error];
     PVAudioConfigured = ok;
+    if (ok) PVNextAudioConfigurationAttempt = 0;
     if (!ok) NSLog(@"[PengVideo] Ambient audio session unavailable: %@", error);
     // Never deactivate SpringBoard's process-wide audio session on pause.
     return ok;
@@ -223,7 +234,7 @@ static dispatch_queue_t PVPosterQueue(void) {
     BOOL frameReady = self.hasDisplayedFrame && self.videoLayer.readyForDisplay;
     self.hidden = !self.presentationAllowed || self.failed || !self.sourceFingerprint ||
                   (!self.posterView.image && !frameReady);
-    self.videoLayer.hidden = !frameReady || self.failed;
+    self.videoLayer.hidden = self.hidden || !frameReady || self.failed;
 }
 - (void)disposePlayer {
     ++self.sourceGeneration;
@@ -333,8 +344,7 @@ static dispatch_queue_t PVPosterQueue(void) {
     BOOL sameFingerprint = self.sourceFingerprint == fingerprint ||
                            [self.sourceFingerprint isEqualToDictionary:fingerprint];
     if (!force && [self.sourcePath isEqualToString:path] && sameFingerprint) {
-        self.requestedVolume = volume; // Live slider update; preserve loop/time.
-        self.queue.volume = volume;
+        self.requestedVolume = volume; // Invalidates audio only when changed.
         return;
     }
     [self disposePlayer];
@@ -414,26 +424,34 @@ static dispatch_queue_t PVPosterQueue(void) {
     NSUInteger generation = self.sourceGeneration;
     AVQueuePlayer *player = self.queue;
     __weak PVVideoSurface *weakSelf = self;
-    [player seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero
-        completionHandler:^(BOOL finished) {
+    // A new queue already starts at zero. Never seek a paused loop: Home may
+    // have played before its first ready-status callback/prewarm opportunity.
+    [player prerollAtRate:1.0 completionHandler:^(BOOL complete) {
+        (void)complete;
         dispatch_async(dispatch_get_main_queue(), ^{
             PVVideoSurface *surface = weakSelf;
             if (!surface || generation != surface.sourceGeneration || surface.queue != player ||
                 !surface.priming || surface.playbackRequested) return;
-            if (!finished) { surface.priming = NO; return; }
-            [player prerollAtRate:1.0 completionHandler:^(BOOL complete) {
-                (void)complete;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    PVVideoSurface *current = weakSelf;
-                    if (!current || generation != current.sourceGeneration || current.queue != player ||
-                        !current.priming || current.playbackRequested) return;
-                    current.priming = NO;
-                    // preroll buffers while rate remains zero; never call play.
-                    [current updatePresentation];
-                });
-            }];
+            surface.priming = NO;
+            // Preroll buffers at the current time while rate remains zero.
+            [surface updatePresentation];
         });
     }];
+}
+- (void)setRequestedVolume:(float)volume {
+    if (_requestedVolume == volume) return;
+    _requestedVolume = volume;
+    self.appliedAudioRevision = 0;
+}
+- (void)updatePlaybackAudio {
+    if (!self.playbackRequested || self.appliedAudioRevision == PVAudioRevision) return;
+    if (self.queue.volume != self.requestedVolume) self.queue.volume = self.requestedVolume;
+    BOOL needsAudio = self.requestedVolume > 0 && PVAudioResumeAllowed;
+    BOOL audioReady = !needsAudio || PVConfigureAudio();
+    // Cache only a successful/no-audio revision. Failed attempts retry through the 1s gate.
+    self.appliedAudioRevision = audioReady ? PVAudioRevision : 0;
+    BOOL muted = !needsAudio || !audioReady;
+    if (self.queue.muted != muted) self.queue.muted = muted;
 }
 - (void)setPlaybackRequested:(BOOL)requested {
     if (self.queue.status == AVPlayerStatusFailed ||
@@ -446,20 +464,25 @@ static dispatch_queue_t PVPosterQueue(void) {
         self.failed = YES;
     }
     BOOL play = requested && self.queue && !self.failed;
+    if (_playbackRequested == play) {
+        // Layout/KVO/watchdog callbacks are not playback transitions.
+        if (play) [self updatePlaybackAudio];
+        [self updatePresentation];
+        return;
+    }
     _playbackRequested = play; // Backing ivar: never recurse through this setter.
     if (play) {
+        self.didPrewarm = YES; // A played source must never be primed on pause.
         if (self.priming) {
             self.priming = NO; // Cancel BEFORE callbacks can attempt a preroll.
             [self.queue cancelPendingPrerolls];
-            [self.queue.currentItem cancelPendingSeeks];
         }
-        self.queue.volume = self.requestedVolume;
-        self.queue.muted = self.requestedVolume <= 0 || !PVAudioResumeAllowed || !PVConfigureAudio();
-        if (self.queue.rate == 0) [self.queue playImmediatelyAtRate:1.0];
+        self.appliedAudioRevision = 0;
+        [self updatePlaybackAudio];
+        [self.queue playImmediatelyAtRate:1.0];
     } else {
-        self.queue.muted = YES; // Pause audio before any transition can proceed.
+        if (!self.queue.muted) self.queue.muted = YES; // Silence before transitions.
         [self.queue pause];
-        [self prewarmIfReady];
     }
     [self updatePresentation];
 }
@@ -541,7 +564,60 @@ static void PVRepairMount(PVVideoSurface *surface) {
     if (!host || surface.superview != host || surface.repairingOrder) return;
     surface.repairingOrder = YES;
     if (!CGRectEqualToRect(surface.frame, host.bounds)) surface.frame = host.bounds;
-    if (surface.mountInsideWallpaper) {
+    if (surface == PVHomeSurface) {
+        NSArray<UIView *> *siblings = host.subviews;
+        UIView *verifiedBranch = surface.homeWallpaperBranch;
+        BOOL verifiedSafe = verifiedBranch && verifiedBranch.superview == host && PVBackgroundOnly(verifiedBranch);
+        BOOL lostVerifiedBranch = verifiedBranch && !verifiedSafe;
+        if (lostVerifiedBranch) {
+            surface.homeWallpaperBranch = nil;
+            surface.nextHostSearch = 0;
+        }
+        NSUInteger signature = siblings.count;
+        for (UIView *child in siblings) {
+            if (child != surface) signature = (signature * 33u) ^ (NSUInteger)(__bridge void *)child;
+        }
+        if (lostVerifiedBranch || surface.mountChildCount != siblings.count || surface.mountOrderSignature != signature ||
+            (surface.mountForeground && surface.mountForeground.superview != host)) {
+            surface.mountChildCount = siblings.count;
+            surface.mountOrderSignature = signature;
+            surface.mountForeground = nil;
+            surface.mountAnchor = nil;
+            for (UIView *child in siblings) {
+                if (child == surface) continue;
+                // Unknown/empty containers remain foreground boundaries. The ONE
+                // independently verified wallpaper wrapper is allowed through,
+                // and is rechecked above in case it later gains foreground UI.
+                BOOL background = (child == verifiedBranch && verifiedSafe) || PVIsWallpaperHost(child, NO);
+                if (!background || !PVBackgroundOnly(child)) {
+                    surface.mountForeground = child;
+                    break;
+                }
+                surface.mountAnchor = child; // Highest known wallpaper branch.
+            }
+        }
+        UIView *foreground = surface.mountForeground;
+        NSUInteger own = [siblings indexOfObjectIdenticalTo:surface];
+        NSUInteger first = foreground ? [siblings indexOfObjectIdenticalTo:foreground] : NSNotFound;
+        if (first != NSNotFound) {
+            if (own + 1 != first) [host insertSubview:surface belowSubview:foreground];
+            // UIView order alone loses to private nonzero layer priorities.
+            // Tie the lowest foreground priority; insertion keeps icons above
+            // us while ordinary wallpaper/background priorities stay below.
+            CGFloat priority = foreground.layer.zPosition;
+            for (NSUInteger i = first; i < siblings.count; ++i) {
+                UIView *child = siblings[i];
+                if (child != surface) priority = MIN(priority, child.layer.zPosition);
+            }
+            if (surface.layer.zPosition != priority) surface.layer.zPosition = priority;
+        } else {
+            CGFloat priority = 0;
+            for (UIView *child in siblings)
+                if (child != surface) priority = MAX(priority, child.layer.zPosition);
+            if (surface.layer.zPosition != priority) surface.layer.zPosition = priority;
+            if (siblings.lastObject != surface) [host bringSubviewToFront:surface];
+        }
+    } else if (surface.mountInsideWallpaper) {
         // The host was checked to contain background only. New static/remote
         // sibling insertion must not silently cover the selected video.
         NSArray<UIView *> *siblings = host.subviews;
@@ -578,14 +654,47 @@ static void PVMount(UIViewController *controller, PVVideoSurface *surface) {
     UIView *root = controller.view;
     CFTimeInterval now = CACurrentMediaTime();
     UIView *host = surface.mountHost;
-    BOOL search = surface.mountRoot != root || !host ||
-                  (host != root && ![host isDescendantOfView:root]) ||
-                  surface.rootChildCount != root.subviews.count || now >= surface.nextHostSearch;
+    BOOL invalidHost = surface.mountRoot != root || !host || surface.superview != host ||
+                       (host != root && ![host isDescendantOfView:root]);
+    // Stable hosts do not need a periodic whole-tree search. Retry unresolved
+    // fallbacks slowly, only when a real lifecycle/layout callback mounts us.
+    BOOL search = invalidHost || (now >= surface.nextHostSearch &&
+                  (surface.rootChildCount != root.subviews.count ||
+                   (host == root && !surface.mountAnchor && !surface.mountInsideWallpaper)));
     if (search) {
         UIView *wallpaper = PVFindWallpaper(root, surface == PVControlSurface);
         host = wallpaper ?: root;
         surface.mountInsideWallpaper = wallpaper != nil;
         surface.mountAnchor = nil;
+        if (surface == PVHomeSurface) {
+            surface.homeWallpaperBranch = nil;
+            surface.mountChildCount = NSUIntegerMax; // A changed verified branch invalidates frontier caches.
+            // Home must be a SIBLING of the entire wallpaper-only branch, not
+            // its child (wallpaper/parallax hosts apply their own zoom/crop).
+            host = root;
+            surface.mountInsideWallpaper = NO;
+            UIView *branch = wallpaper;
+            for (NSUInteger depth = 0; branch && branch.superview != root && depth < 32; ++depth) {
+                UIView *parent = branch.superview;
+                if (!parent || !PVBackgroundOnly(parent)) break;
+                branch = parent;
+            }
+            UIView *parent = branch.superview;
+            if (parent && (parent == root || [parent isDescendantOfView:root])) {
+                CGRect rect = [parent convertRect:parent.bounds toView:root];
+                BOOL safe = rect.size.width >= root.bounds.size.width * 0.85 &&
+                            rect.size.height >= root.bounds.size.height * 0.85;
+                for (UIView *child in parent.subviews) {
+                    if (child == branch) break;
+                    if (child != surface && !PVBackgroundOnly(child)) { safe = NO; break; }
+                }
+                if (safe) {
+                    host = parent;
+                    surface.mountAnchor = branch;
+                    surface.homeWallpaperBranch = branch;
+                }
+            }
+        }
         if (surface == PVControlSurface) {
             // Optional getter is type/hierarchy checked. Mount ABOVE the
             // backdrop branch, not inside a blur effect's filtered contents.
@@ -612,7 +721,7 @@ static void PVMount(UIViewController *controller, PVVideoSurface *surface) {
         }
         // If an appropriate wallpaper has foreground descendants, do not add
         // above its root branch. The safe fallback is still behind all UI.
-        if (!wallpaper && !surface.mountAnchor) {
+        if ((!wallpaper || surface == PVHomeSurface) && !surface.mountAnchor) {
             for (UIView *child in root.subviews) {
                 if ([child isKindOfClass:PVVideoSurface.class]) continue;
                 if (!PVBackgroundOnly(child)) break; // Never cross a foreground branch.
@@ -636,7 +745,7 @@ static void PVMount(UIViewController *controller, PVVideoSurface *surface) {
         }
         surface.mountRoot = root;
         surface.rootChildCount = root.subviews.count;
-        surface.nextHostSearch = now + 0.8;
+        surface.nextHostSearch = now + 2.0;
     }
     PVRepairMount(surface);
 }
@@ -647,12 +756,17 @@ static void PVApplyConfiguration(BOOL force) {
     if (!PVHomeSurface) PVHomeSurface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
     if (!PVLockSurface) PVLockSurface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
     if (!PVControlSurface) PVControlSurface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
+    // Desktop video/poster share an uncropped fit and an opaque black matte.
+    PVHomeSurface.backgroundColor = UIColor.blackColor;
+    PVHomeSurface.opaque = YES;
+    PVHomeSurface.posterView.contentMode = UIViewContentModeScaleAspectFit;
     [PVHomeSurface configurePath:PVHomePath enabled:(PVEnabled && PVHomeEnabled) volume:PVHomeVolume force:force];
+    PVHomeSurface.videoLayer.videoGravity = AVLayerVideoGravityResizeAspect;
     [PVLockSurface configurePath:PVLockPath enabled:(PVEnabled && PVLockEnabled) volume:PVLockVolume force:force];
     [PVControlSurface configurePath:PVControlPath enabled:(PVEnabled && PVControlEnabled) volume:PVControlVolume force:force];
     PVApplyingConfiguration = NO;
 }
-static void PVReconcile(void) {
+static void PVReconcileWithMounting(BOOL mount) {
     if (!PVRuntimeReady || PVApplyingConfiguration) return;
     NSCAssert(NSThread.isMainThread, @"PengVideo must run on the main thread");
     BOOL active = PVScreenOn && !PVAudioInterrupted;
@@ -673,7 +787,7 @@ static void PVReconcile(void) {
         if (homeRoot == controlRoot || [homeRoot isDescendantOfView:controlRoot]) PVHomeSurface.presentationAllowed = NO;
         if (lockRoot == controlRoot || [lockRoot isDescendantOfView:controlRoot]) PVLockSurface.presentationAllowed = NO;
     }
-    PVControlSurface.presentationAllowed = PVControlVisible;
+    PVControlSurface.presentationAllowed = PVControlVisible && !PVControlDisappearing;
     // Stop ALL losers before starting the winner, even if CC has no video.
     if (!playHome) [PVHomeSurface setPlaybackRequested:NO];
     if (!playLock) [PVLockSurface setPlaybackRequested:NO];
@@ -681,11 +795,32 @@ static void PVReconcile(void) {
     if (playControl) [PVControlSurface setPlaybackRequested:YES];
     else if (playLock) [PVLockSurface setPlaybackRequested:YES];
     else if (playHome) [PVHomeSurface setPlaybackRequested:YES];
-    PVMount(PVHomeController, PVHomeSurface);
-    PVMount(PVLockController, PVLockSurface);
-    PVMount(PVControlController, PVControlSurface);
+    if (mount) {
+        // Do not walk inactive owners during another surface's transition.
+        if (PVHomeVisible && !PVLocked && !PVCoverVisible && !PVControlVisible)
+            PVMount(PVHomeController, PVHomeSurface);
+        if (PVCoverVisible && !PVControlVisible) PVMount(PVLockController, PVLockSurface);
+        if (PVControlVisible && !PVControlDisappearing) PVMount(PVControlController, PVControlSurface);
+    }
     PVUpdateWatchdog(PVScreenOn && (PVHomeSurface.playbackRequested || PVLockSurface.playbackRequested ||
                      PVControlSurface.playbackRequested));
+}
+static void PVReconcile(void) {
+    PVReconcileWithMounting(YES);
+}
+static void PVBeginControlDismissal(void) {
+    if (!PVControlDisappearing) ++PVControlDismissalGeneration;
+    PVControlDisappearing = YES;
+    if (!PVRuntimeReady || PVApplyingConfiguration) return;
+    // Hide BEFORE %orig can take a dismissal snapshot or animate the view.
+    // The latch survives stale isPresentedOrDismissing queries and KVO/posters.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    PVControlSurface.presentationAllowed = NO;
+    PVControlSurface.hidden = YES;
+    PVControlSurface.videoLayer.hidden = YES;
+    PVReconcileWithMounting(NO); // Dismissal must not trigger a hierarchy scan.
+    [CATransaction commit];
 }
 static void PVUpdateWatchdog(BOOL active) {
     if (!active) {
@@ -694,15 +829,14 @@ static void PVUpdateWatchdog(BOOL active) {
         return;
     }
     if (PVPlaybackWatchdog) return;
-    // Lifecycle + Darwin callbacks are primary. This active-playback-only
-    // watchdog catches missed front-app/blank notifications; it never runs
-    // while both players are paused, so screen-off has no polling wakeups.
+    // Lifecycle + Darwin callbacks are primary. The safety poll only checks
+    // playback/system gates: never walk or repair any view hierarchy here.
     PVPlaybackWatchdog = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(PVPlaybackWatchdog, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
-                              NSEC_PER_SEC / 2, NSEC_PER_MSEC * 100);
+    dispatch_source_set_timer(PVPlaybackWatchdog, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                              NSEC_PER_SEC, NSEC_PER_MSEC * 250);
     dispatch_source_set_event_handler(PVPlaybackWatchdog, ^{
         PVRefreshSystemState();
-        PVReconcile();
+        PVReconcileWithMounting(NO);
     });
     dispatch_resume(PVPlaybackWatchdog);
 }
@@ -734,8 +868,9 @@ static void PVRefreshSystemState(void) {
     }
     BOOL visible = NO;
     if (PVReadControlVisibility(&visible)) {
-        PVControlVisible = visible;
-        if (!visible) PVControlDisappearing = NO;
+        // A negative query may release Home's cover gate. A positive/stale
+        // query may NEVER reopen a surface after dismissal has begun.
+        if (!visible || !PVControlDisappearing) PVControlVisible = visible;
     }
     uint64_t state = 0;
     BOOL hasDisplayState = PVDisplayToken != NOTIFY_TOKEN_INVALID &&
@@ -774,7 +909,8 @@ static void PVAdoptController(UIViewController *controller, BOOL lock) {
         if (lock) PVLockController = controller;
         else PVHomeController = controller;
     }
-    PVApplyConfiguration(NO);
+    // Launch/reload alone own file validation and player configuration.
+    // Adopting an owner must not stat all three videos on each transition.
 }
 
 // Only called AFTER a real viewDidAppear callback; never from a constructor.
@@ -794,7 +930,7 @@ static void PVAdoptControlController(UIViewController *controller) {
         PVControlSurface.nextHostSearch = 0;
         PVControlController = controller;
     }
-    PVApplyConfiguration(NO);
+    // Configuration is already prepared by runtime startup/preferences reload.
 }
 
 // These declarations intentionally contain no private ivars or method layouts.
@@ -839,7 +975,7 @@ static void PVAdoptControlController(UIViewController *controller) {
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (PVHomeController == (UIViewController *)self) PVReconcile();
+    if (PVHomeController == (UIViewController *)self) PVMount(PVHomeController, PVHomeSurface);
 }
 %end
 
@@ -881,7 +1017,7 @@ static void PVAdoptControlController(UIViewController *controller) {
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (PVLockController == (UIViewController *)self) PVReconcile();
+    if (PVLockController == (UIViewController *)self) PVMount(PVLockController, PVLockSurface);
 }
 %end
 
@@ -898,12 +1034,8 @@ static void PVAdoptControlController(UIViewController *controller) {
 %group PVFrontDisplayHooks
 %hook SpringBoard
 - (void)frontDisplayDidChange:(id)display {
-    // This selector is hooked only when present on the actual runtime class.
-    if (PVRuntimeReady && !PVApplyingConfiguration && NSThread.isMainThread) {
-        [PVHomeSurface setPlaybackRequested:NO];
-        [PVLockSurface setPlaybackRequested:NO];
-        [PVControlSurface setPlaybackRequested:NO];
-    }
+    // Do not force-pause every player on a workspace notification: many are
+    // same-owner updates. The synchronous reconcile stops only actual losers.
     %orig;
     // Home must reconcile in this same main-thread transition, not one frame
     // later. Keep a second pass for asynchronous workspace state propagation.
@@ -935,6 +1067,7 @@ static void PVAdoptControlController(UIViewController *controller) {
     PVRefreshSystemState();
     PVControlVisible = YES;
     PVControlDisappearing = NO;
+    ++PVControlDismissalGeneration;
     PVReconcile();
     %orig;
     PVReconcile();
@@ -944,28 +1077,39 @@ static void PVAdoptControlController(UIViewController *controller) {
     PVStartFromVisibleController();
     PVAdoptControlController((UIViewController *)self);
     if (PVControlController == (UIViewController *)self) {
+        PVRefreshSystemState();
         PVControlVisible = YES;
         PVControlDisappearing = NO; // Also handles a cancelled dismissal.
-        PVRefreshSystemState();
+        ++PVControlDismissalGeneration;
         PVReconcile();
     }
 }
 - (void)viewWillDisappear:(BOOL)animated {
-    if (PVControlController == (UIViewController *)self) {
-        PVControlDisappearing = YES;
-        PVReconcile(); // Stop CC audio before its dismissal animation.
-    }
+    if (PVControlController == (UIViewController *)self) PVBeginControlDismissal();
     %orig;
+    if (PVControlController == (UIViewController *)self) {
+        // Interactive cancellation is an explicit re-presentation, not a raw
+        // visibility query. Ignore completions belonging to an older gesture.
+        NSUInteger generation = PVControlDismissalGeneration;
+        __weak UIViewController *owner = (UIViewController *)self;
+        id<UIViewControllerTransitionCoordinator> coordinator = [(UIViewController *)self transitionCoordinator];
+        [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+            if (!context.isCancelled || !owner || owner != PVControlController ||
+                generation != PVControlDismissalGeneration || !PVControlDisappearing) return;
+            ++PVControlDismissalGeneration;
+            PVControlDisappearing = NO;
+            PVControlVisible = YES;
+            PVReconcile();
+        }];
+    }
 }
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     if (PVControlController == (UIViewController *)self) {
-        // Module expansion can make this VC disappear without dismissing CC.
+        // Keep the surface latch closed even if the private query lags. Module
+        // expansion may keep the cover gate set until the overlay reappears.
         BOOL visible = NO;
-        if (!PVReadControlVisibility(&visible) || !visible) {
-            PVControlVisible = NO;
-            PVControlDisappearing = NO;
-        }
+        if (!PVReadControlVisibility(&visible) || !visible) PVControlVisible = NO;
         PVRefreshSystemState();
         PVReconcile();
     }
@@ -987,29 +1131,31 @@ static void PVAdoptControlController(UIViewController *controller) {
     PVControlStateController = self;
     PVControlVisible = YES;
     PVControlDisappearing = NO;
+    ++PVControlDismissalGeneration;
     PVReconcile();
     %orig;
 }
 - (void)_didPresent {
     %orig;
     PVControlStateController = self;
+    PVRefreshSystemState();
     PVControlVisible = YES;
     PVControlDisappearing = NO;
-    PVRefreshSystemState();
+    ++PVControlDismissalGeneration;
     PVReconcile();
 }
 - (void)_willDismiss {
     PVControlStateController = self;
-    PVControlDisappearing = YES;
-    PVReconcile();
+    PVBeginControlDismissal();
     %orig;
 }
 - (void)_didDismiss {
     %orig;
     PVControlStateController = self;
+    PVControlDisappearing = YES; // Reopen ONLY on a presentation/cancellation.
+    ++PVControlDismissalGeneration;
     PVRefreshSystemState();
     PVControlVisible = NO; // Completion wins over a lagging visibility query.
-    PVControlDisappearing = NO;
     PVReconcile();
 }
 %end
@@ -1054,6 +1200,7 @@ static void PVInstallAudioObservers(void) {
         usingBlock:^(NSNotification *note) {
             NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
             PVAudioInterrupted = type == AVAudioSessionInterruptionTypeBegan;
+            ++PVAudioRevision;
             if (!PVAudioInterrupted) {
                 PVAudioConfigured = NO;
                 NSUInteger options = [note.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
@@ -1066,6 +1213,7 @@ static void PVInstallAudioObservers(void) {
     id route = [center addObserverForName:AVAudioSessionRouteChangeNotification
         object:AVAudioSession.sharedInstance queue:NSOperationQueue.mainQueue
         usingBlock:^(NSNotification *note) {
+            ++PVAudioRevision;
             if ([note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] ==
                 AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
                 // Unplugging headphones must not unexpectedly move wallpaper
@@ -1084,6 +1232,7 @@ static void PVRegisterNotification(const char *name, int *token, BOOL reload) {
         if (reload) {
             PVReadPreferences();
             PVAudioResumeAllowed = YES; // Explicit user settings change.
+            ++PVAudioRevision;
             // Atomic same-path replacements change the inode fingerprint;
             // ordinary slider notifications update volume without restarting.
             PVApplyConfiguration(NO);
@@ -1122,7 +1271,7 @@ static void PVStartRuntime(void) {
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         if (PVLaunchObserver) { [center removeObserver:PVLaunchObserver]; PVLaunchObserver = nil; }
         if (PVActiveObserver) { [center removeObserver:PVActiveObserver]; PVActiveObserver = nil; }
-        NSLog(@"[PengVideo] Launch-safe runtime ready (0.2.1)");
+        NSLog(@"[PengVideo] Launch-safe runtime ready (0.2.2)");
         PVRefreshSystemState();
         PVReconcile();
     });
@@ -1174,6 +1323,10 @@ static void PVStartRuntime(void) {
             object:nil queue:nil usingBlock:^(NSNotification *note) {
                 (void)note;
                 PVStartRuntime();
+            }];
+    }
+}
+ PVStartRuntime();
             }];
     }
 }

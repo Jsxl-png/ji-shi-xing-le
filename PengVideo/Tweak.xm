@@ -1326,7 +1326,3 @@ static void PVStartRuntime(void) {
             }];
     }
 }
- PVStartRuntime();
-            }];
-    }
-}

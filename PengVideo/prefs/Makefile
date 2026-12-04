@@ -7,7 +7,7 @@ include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME := PengVideoPrefs
 PengVideoPrefs_FILES := PVRootListController.m
 PengVideoPrefs_CFLAGS := -fobjc-arc -Wall -Wextra
-PengVideoPrefs_FRAMEWORKS := Foundation UIKit AVFoundation PhotosUI UniformTypeIdentifiers
+PengVideoPrefs_FRAMEWORKS := Foundation UIKit AVFoundation AVKit PhotosUI UniformTypeIdentifiers
 PengVideoPrefs_PRIVATE_FRAMEWORKS := Preferences
 PengVideoPrefs_INSTALL_PATH := /Library/PreferenceBundles
 PengVideoPrefs_RESOURCE_DIRS := Resources

@@ -17,6 +17,15 @@ static char PVLooperStatusContext;
 static char PVLayerReadyContext;
 static void PVReconcile(void);
 static void PVRefreshSystemState(void);
+static void PVStartRuntime(void);
+// Injection happens before UIApplication/UIScreen has finished initializing.
+// Every UIKit/player entry point stays inert until a real launch/UI callback.
+static BOOL PVLaunchObserved = NO;
+static BOOL PVRuntimeInitializing = NO;
+static BOOL PVRuntimeReady = NO;
+static BOOL PVApplyingConfiguration = NO;
+static id PVLaunchObserver;
+static id PVActiveObserver;
 
 // A cancellation token also guards background poster work after replacement.
 @interface PVPosterRequest : NSObject
@@ -117,6 +126,7 @@ static id PVReadObject(id object, NSString *name) {
     return ((id (*)(id, SEL))objc_msgSend)(object, selector);
 }
 static BOOL PVReadControlVisibility(BOOL *visible) {
+    if (!PVRuntimeReady) return NO;
     id controller = PVControlStateController ?: PVSharedObject(@"SBControlCenterController");
     return PVReadBool(controller, @"isPresentedOrDismissing", visible) ||
            PVReadBool(controller, @"isPresented", visible) || PVReadBool(controller, @"isVisible", visible);
@@ -144,6 +154,7 @@ static BOOL PVFrontmostAllowsWallpaper(void) {
     return NO;
 }
 static BOOL PVConfigureAudio(void) {
+    if (!PVRuntimeReady) return NO;
     AVAudioSession *session = AVAudioSession.sharedInstance;
     if (PVAudioConfigured && [session.category isEqualToString:AVAudioSessionCategoryAmbient]) return YES;
     NSError *error = nil;
@@ -216,7 +227,7 @@ static dispatch_queue_t PVPosterQueue(void) {
 }
 - (void)disposePlayer {
     ++self.sourceGeneration;
-    self.playbackRequested = NO;
+    _playbackRequested = NO; // Teardown must not run the playback/prewarm setter.
     self.priming = NO;
     self.didPrewarm = NO;
     self.hasDisplayedFrame = NO;
@@ -525,6 +536,7 @@ static UIView *PVFindWallpaper(UIView *root, BOOL control) {
     return best;
 }
 static void PVRepairMount(PVVideoSurface *surface) {
+    if (!PVRuntimeReady || PVApplyingConfiguration) return;
     UIView *host = surface.mountHost;
     if (!host || surface.superview != host || surface.repairingOrder) return;
     surface.repairingOrder = YES;
@@ -557,11 +569,12 @@ static void PVRepairMount(PVVideoSurface *surface) {
     surface.repairingOrder = NO;
 }
 static void PVRepairHost(UIView *host) {
+    if (!PVRuntimeReady || PVApplyingConfiguration) return;
     NSHashTable<PVVideoSurface *> *surfaces = objc_getAssociatedObject(host, &PVHostSurfacesKey);
     for (PVVideoSurface *surface in surfaces.allObjects) PVRepairMount(surface);
 }
 static void PVMount(UIViewController *controller, PVVideoSurface *surface) {
-    if (!controller.isViewLoaded || !surface) return;
+    if (!PVRuntimeReady || PVApplyingConfiguration || !controller.isViewLoaded || !surface) return;
     UIView *root = controller.view;
     CFTimeInterval now = CACurrentMediaTime();
     UIView *host = surface.mountHost;
@@ -628,15 +641,19 @@ static void PVMount(UIViewController *controller, PVVideoSurface *surface) {
     PVRepairMount(surface);
 }
 static void PVApplyConfiguration(BOOL force) {
-    // Persistent detached surfaces are prepared before controllers appear.
-    if (!PVHomeSurface) PVHomeSurface = [[PVVideoSurface alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    if (!PVLockSurface) PVLockSurface = [[PVVideoSurface alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    if (!PVControlSurface) PVControlSurface = [[PVVideoSurface alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    if (!PVLaunchObserved || (!PVRuntimeReady && !PVRuntimeInitializing) || PVApplyingConfiguration) return;
+    PVApplyingConfiguration = YES;
+    // Host bounds are supplied by PVMount. Never query UIScreen during injection.
+    if (!PVHomeSurface) PVHomeSurface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
+    if (!PVLockSurface) PVLockSurface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
+    if (!PVControlSurface) PVControlSurface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
     [PVHomeSurface configurePath:PVHomePath enabled:(PVEnabled && PVHomeEnabled) volume:PVHomeVolume force:force];
     [PVLockSurface configurePath:PVLockPath enabled:(PVEnabled && PVLockEnabled) volume:PVLockVolume force:force];
     [PVControlSurface configurePath:PVControlPath enabled:(PVEnabled && PVControlEnabled) volume:PVControlVolume force:force];
+    PVApplyingConfiguration = NO;
 }
 static void PVReconcile(void) {
+    if (!PVRuntimeReady || PVApplyingConfiguration) return;
     NSCAssert(NSThread.isMainThread, @"PengVideo must run on the main thread");
     BOOL active = PVScreenOn && !PVAudioInterrupted;
     BOOL playControl = PVEnabled && PVControlEnabled && active && PVControlVisible && !PVControlDisappearing;
@@ -704,6 +721,7 @@ static void PVReadPreferences(void) {
     PVControlPath = [PVPath(preferences[@"controlPath"], @"/var/mobile/Library/PengLockVideo/control.mp4") copy];
 }
 static void PVRefreshSystemState(void) {
+    if (!PVRuntimeReady || PVApplyingConfiguration) return;
     // Querying the lock manager is preferable to interpreting undocumented
     // numeric states from the lockstate Darwin notification.
     BOOL locked = PVLocked;
@@ -740,6 +758,12 @@ static void PVRefreshSystemState(void) {
     }
 }
 static void PVAdoptController(UIViewController *controller, BOOL lock) {
+    if (!PVRuntimeReady || PVApplyingConfiguration) {
+        // Record early owners, without touching UIKit/AV state while launching.
+        if (lock) PVLockController = controller;
+        else PVHomeController = controller;
+        return;
+    }
     UIViewController *previous = lock ? PVLockController : PVHomeController;
     PVVideoSurface *surface = lock ? PVLockSurface : PVHomeSurface;
     if (previous != controller) {
@@ -749,6 +773,26 @@ static void PVAdoptController(UIViewController *controller, BOOL lock) {
         surface.nextHostSearch = 0;
         if (lock) PVLockController = controller;
         else PVHomeController = controller;
+    }
+    PVApplyConfiguration(NO);
+}
+
+// Only called AFTER a real viewDidAppear callback; never from a constructor.
+static void PVStartFromVisibleController(void) {
+    if (!PVRuntimeReady && !PVRuntimeInitializing && NSThread.isMainThread &&
+        UIApplication.sharedApplication.applicationState == UIApplicationStateActive) PVStartRuntime();
+}
+static void PVAdoptControlController(UIViewController *controller) {
+    if (!PVRuntimeReady || PVApplyingConfiguration) {
+        PVControlController = controller;
+        return;
+    }
+    if (PVControlController != controller) {
+        [PVControlSurface setPlaybackRequested:NO];
+        [PVControlSurface removeFromSuperview];
+        PVControlSurface.mountRoot = nil;
+        PVControlSurface.nextHostSearch = 0;
+        PVControlController = controller;
     }
     PVApplyConfiguration(NO);
 }
@@ -779,6 +823,7 @@ static void PVAdoptController(UIViewController *controller, BOOL lock) {
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    PVStartFromVisibleController();
     PVAdoptController((UIViewController *)self, NO);
     PVHomeVisible = YES;
     PVRefreshSystemState();
@@ -815,6 +860,14 @@ static void PVAdoptController(UIViewController *controller, BOOL lock) {
     %orig;
     PVReconcile();
 }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    PVStartFromVisibleController();
+    PVAdoptController((UIViewController *)self, YES);
+    PVCoverVisible = YES;
+    PVRefreshSystemState();
+    PVReconcile();
+}
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     if (PVLockController == (UIViewController *)self) {
@@ -832,11 +885,21 @@ static void PVAdoptController(UIViewController *controller, BOOL lock) {
 }
 %end
 
+%group PVLaunchHooks
+%hook SpringBoard
+- (void)applicationDidFinishLaunching:(id)application {
+    %orig;
+    // The original SpringBoard launch callback must finish before startup.
+    PVStartRuntime();
+}
+%end
+%end
+
 %group PVFrontDisplayHooks
 %hook SpringBoard
 - (void)frontDisplayDidChange:(id)display {
     // This selector is hooked only when present on the actual runtime class.
-    if (NSThread.isMainThread) {
+    if (PVRuntimeReady && !PVApplyingConfiguration && NSThread.isMainThread) {
         [PVHomeSurface setPlaybackRequested:NO];
         [PVLockSurface setPlaybackRequested:NO];
         [PVControlSurface setPlaybackRequested:NO];
@@ -864,22 +927,11 @@ static void PVAdoptController(UIViewController *controller, BOOL lock) {
 %hook PVControlCenterController
 - (void)viewDidLoad {
     %orig;
-    if (PVControlController != (UIViewController *)self) {
-        [PVControlSurface setPlaybackRequested:NO];
-        [PVControlSurface removeFromSuperview];
-        PVControlSurface.mountRoot = nil;
-        PVControlController = (UIViewController *)self;
-    }
-    PVApplyConfiguration(NO);
+    PVAdoptControlController((UIViewController *)self);
     PVMount(PVControlController, PVControlSurface);
 }
 - (void)viewWillAppear:(BOOL)animated {
-    if (PVControlController != (UIViewController *)self) {
-        [PVControlSurface removeFromSuperview];
-        PVControlSurface.mountRoot = nil;
-        PVControlController = (UIViewController *)self;
-    }
-    PVApplyConfiguration(NO);
+    PVAdoptControlController((UIViewController *)self);
     PVRefreshSystemState();
     PVControlVisible = YES;
     PVControlDisappearing = NO;
@@ -889,6 +941,8 @@ static void PVAdoptController(UIViewController *controller, BOOL lock) {
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    PVStartFromVisibleController();
+    PVAdoptControlController((UIViewController *)self);
     if (PVControlController == (UIViewController *)self) {
         PVControlVisible = YES;
         PVControlDisappearing = NO; // Also handles a cancelled dismissal.
@@ -1043,18 +1097,56 @@ static void PVRegisterNotification(const char *name, int *token, BOOL reload) {
     }
 }
 
+static void PVStartRuntime(void) {
+    // This function has only verified lifecycle callers: didFinishLaunching,
+    // didBecomeActive, or an active controller AFTER viewDidAppear.
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ PVStartRuntime(); });
+        return;
+    }
+    if (PVRuntimeReady || PVRuntimeInitializing) return;
+    PVLaunchObserved = YES;
+    PVRuntimeInitializing = YES;
+    // Leave the system callback before constructing any UIKit/AV objects.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PVReadPreferences();
+        PVInstallAudioObservers();
+        PVRegisterNotification("com.apple.iokit.hid.displayStatus", &PVDisplayToken, NO);
+        PVRegisterNotification("com.apple.springboard.hasBlankedScreen", &PVBlankToken, NO);
+        PVRegisterNotification("com.apple.springboard.lockstate", &PVLockToken, NO);
+        PVRegisterNotification("com.apple.springboard.frontmostapplicationchanged", &PVFrontmostToken, NO);
+        PVRegisterNotification(PVReloadNotification, &PVReloadToken, YES);
+        PVApplyConfiguration(NO);
+        PVRuntimeInitializing = NO;
+        PVRuntimeReady = YES;
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        if (PVLaunchObserver) { [center removeObserver:PVLaunchObserver]; PVLaunchObserver = nil; }
+        if (PVActiveObserver) { [center removeObserver:PVActiveObserver]; PVActiveObserver = nil; }
+        NSLog(@"[PengVideo] Launch-safe runtime ready (0.2.1)");
+        PVRefreshSystemState();
+        PVReconcile();
+    });
+}
+
 %ctor {
     @autoreleasepool {
         if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
         PVReadPreferences(); // Ready before any newly hooked lifecycle method.
         %init;
         Class springBoard = NSClassFromString(@"SpringBoard");
+        if (class_getInstanceMethod(springBoard, NSSelectorFromString(@"applicationDidFinishLaunching:"))) {
+            %init(PVLaunchHooks);
+        }
         if (class_getInstanceMethod(springBoard, NSSelectorFromString(@"frontDisplayDidChange:"))) {
             %init(PVFrontDisplayHooks);
         }
         Class controlCenter = NSClassFromString(@"CCUIModularControlCenterOverlayViewController");
         if (!controlCenter) controlCenter = NSClassFromString(@"CCUIModularControlCenterViewController");
-        if (controlCenter && [controlCenter isSubclassOfClass:UIViewController.class]) {
+        // Inspect class metadata without messaging UIKit classes (+initialize).
+        Class controllerBase = NSClassFromString(@"UIViewController");
+        Class ancestor = controlCenter;
+        while (ancestor && ancestor != controllerBase) ancestor = class_getSuperclass(ancestor);
+        if (controlCenter && ancestor) {
             %init(PVControlCenterHooks, PVControlCenterController = controlCenter);
         }
         Class controlState = NSClassFromString(@"SBControlCenterController");
@@ -1070,19 +1162,18 @@ static void PVRegisterNotification(const char *name, int *token, BOOL reload) {
         if (NSClassFromString(@"SBFWallpaperContainerView")) {
             %init(PVWallpaperContainerHooks);
         }
-        // UIKit/player ownership stays on main. Prepare detached surfaces now,
-        // rather than waiting for viewDidAppear or a front-display callback.
-        if (NSThread.isMainThread) PVApplyConfiguration(NO);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            PVInstallAudioObservers();
-            PVRegisterNotification("com.apple.iokit.hid.displayStatus", &PVDisplayToken, NO);
-            PVRegisterNotification("com.apple.springboard.hasBlankedScreen", &PVBlankToken, NO);
-            PVRegisterNotification("com.apple.springboard.lockstate", &PVLockToken, NO);
-            PVRegisterNotification("com.apple.springboard.frontmostapplicationchanged", &PVFrontmostToken, NO);
-            PVRegisterNotification(PVReloadNotification, &PVReloadToken, YES);
-            PVRefreshSystemState();
-            PVApplyConfiguration(NO);
-            PVReconcile();
-        });
+        // No UIKit/player/audio/private-singleton work at dyld initialization.
+        // A main-queue dispatch alone is NOT proof that UIKit has launched.
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        PVLaunchObserver = [center addObserverForName:UIApplicationDidFinishLaunchingNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                (void)note;
+                PVStartRuntime();
+            }];
+        PVActiveObserver = [center addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                (void)note;
+                PVStartRuntime();
+            }];
     }
 }

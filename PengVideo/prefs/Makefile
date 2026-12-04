@@ -1,0 +1,15 @@
+TARGET := iphone:clang:16.5:16.0
+ARCHS := arm64 arm64e
+THEOS_PACKAGE_SCHEME := rootless
+
+include $(THEOS)/makefiles/common.mk
+
+BUNDLE_NAME := PengVideoPrefs
+PengVideoPrefs_FILES := PVRootListController.m
+PengVideoPrefs_CFLAGS := -fobjc-arc -Wall -Wextra
+PengVideoPrefs_FRAMEWORKS := Foundation UIKit AVFoundation PhotosUI UniformTypeIdentifiers
+PengVideoPrefs_PRIVATE_FRAMEWORKS := Preferences
+PengVideoPrefs_INSTALL_PATH := /Library/PreferenceBundles
+PengVideoPrefs_RESOURCE_DIRS := Resources
+
+include $(THEOS_MAKE_PATH)/bundle.mk

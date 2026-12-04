@@ -8,8 +8,8 @@
     <key>CFBundleIdentifier</key><string>com.penggg.lockvideo.preferences</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
-    <key>CFBundleShortVersionString</key><string>0.2.1</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>0.2.2</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>NSPrincipalClass</key><string>PVRootListController</string>
     <key>MinimumOSVersion</key><string>16.0</string>
 </dict></plist>

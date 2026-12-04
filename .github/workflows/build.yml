@@ -1,0 +1,65 @@
+name: Build Rootless DEB
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          brew install make ldid dpkg
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+      - name: Install Theos and iOS SDKs
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          git clone --depth 1 https://github.com/theos/sdks.git "$HOME/ios-sdks"
+          # Match the explicit SDK in Makefile, rather than Xcode's latest SDK.
+          SDK_NAME=iPhoneOS16.5.sdk
+          test -d "$HOME/ios-sdks/$SDK_NAME"
+          mkdir -p "$THEOS/sdks"
+          cp -R "$HOME/ios-sdks/$SDK_NAME" "$THEOS/sdks/"
+          test -f "$THEOS/vendor/include/Preferences/PSListController.h"
+          test -f "$THEOS/vendor/include/Preferences/PSSpecifier.h"
+          test -f "$THEOS/sdks/$SDK_NAME/System/Library/PrivateFrameworks/Preferences.framework/Preferences.tbd"
+      - name: Build rootless package
+        run: |
+          command -v make ldid dpkg-deb
+          make --version
+          xcrun --sdk iphoneos --find clang
+          make clean package FINALPACKAGE=1
+          for deb in packages/*.deb; do
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+            test "$(dpkg-deb --field "$deb" Architecture)" = iphoneos-arm64
+            PACKAGE_ROOT="$(mktemp -d)"
+            dpkg-deb --extract "$deb" "$PACKAGE_ROOT"
+            JB_LIBRARY="$PACKAGE_ROOT/var/jb/Library"
+            TWEAK="$JB_LIBRARY/MobileSubstrate/DynamicLibraries/PengMagnifier.dylib"
+            PREFS="$JB_LIBRARY/PreferenceBundles/PengMagnifierPrefs.bundle"
+            test -f "$TWEAK"
+            test -f "$JB_LIBRARY/MobileSubstrate/DynamicLibraries/PengMagnifier.plist"
+            test -f "$JB_LIBRARY/PreferenceLoader/Preferences/PengMagnifier.plist"
+            test -f "$PREFS/PengMagnifierPrefs"
+            test -f "$PREFS/Info.plist"
+            test -f "$PREFS/Root.plist"
+            xcrun lipo -verify_arch arm64 arm64e "$TWEAK"
+            xcrun lipo -verify_arch arm64 arm64e "$PREFS/PengMagnifierPrefs"
+            rm -rf "$PACKAGE_ROOT"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PengMagnifier-rootless-deb
+          path: packages/*.deb
+      - name: Publish prerelease package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" packages/*.deb --title "放大镜 测试版 ${GITHUB_RUN_NUMBER}" --prerelease --notes "作者：鹏gg。Rootless 测试包；未经 iPhone 14 Pro / iOS 16.3 真机验证。请阅读 README 中的取景接口限制。"

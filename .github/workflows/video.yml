@@ -31,6 +31,7 @@ jobs:
       - name: Compile and package
         working-directory: PengVideo
         run: |
+          python3 -c 'import pathlib; s=pathlib.Path("Tweak.xm").read_text(); c=s.split("%ctor {",1)[1]; assert "mainScreen" not in s; assert all(x not in c for x in ["PVApplyConfiguration(","PVInstallAudioObservers(","PVRefreshSystemState(","PVReconcile(","dispatch_async("]); assert s.count("initWithFrame:CGRectZero")==3; assert "PVLaunchObserved" in s and "PVRuntimeInitializing" in s and "PVRuntimeReady" in s; print("Launch-safety source regression checks passed")'
           gmake clean package FINALPACKAGE=1
           DEB=$(ls packages/*.deb | head -1)
           dpkg-deb --info "$DEB"
@@ -46,6 +47,7 @@ jobs:
           test -f "$ROOT/Library/PreferenceLoader/Preferences/PengLockVideo.plist"
           lipo "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib" -verify_arch arm64 arm64e
           lipo "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs" -verify_arch arm64 arm64e
+          python3 -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); assert b"mainScreen\0" not in b; assert b"Launch-safe runtime ready (0.2.1)" in b; print("0.2.1 startup marker and absent mainScreen selector verified")' "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib"
           shasum -a 256 packages/*.deb > packages/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
@@ -60,4 +62,4 @@ jobs:
           TAG="peng-video-build-${GITHUB_RUN_NUMBER}"
           DEB=$(printf '%s\n' PengVideo/packages/*.deb)
           VERSION=$(dpkg-deb -f "$DEB" Version)
-          gh release create "$TAG" "$DEB" PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 ${VERSION} · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。面向 iPhone 14 Pro / iOS 16.3 / Dopamine Rootless。视频优先显示修复：视频首帧封面缓存、播放预热、提前挂载并维持壁纸层级；新增设置内查看已导入的视频，新增控制中心独立视频背景、导入及音量；锁屏与桌面独立音量及相册导入。已在 Actions 编译及校验 arm64/arm64e、设置面板元信息与 var/jb 布局，尚未对更新内容完成真机验证，不保证绝对零延迟。"
+          gh release create "$TAG" "$DEB" PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 ${VERSION} · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。0.2.1 修复注销后安全模式：移除动态库初始化时的 UIScreen.mainScreen 访问，改用宿主尺寸；启动完成后才初始化界面、播放器与音频观察，早期回调仅记录状态；销毁不再触发预热 setter。保留锁屏、桌面、控制中心三路独立视频、音量、相册导入和设置预览。请停用并替换有启动缺陷的 0.2.0/build-10。Actions 已编译并检查 arm64/arm64e、设置面板、var/jb 和启动修复标记。尚未完成目标真机验证，不保证其他兼容性或绝对零延迟。"

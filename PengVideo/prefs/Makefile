@@ -11,5 +11,6 @@ PengVideoPrefs_FRAMEWORKS := Foundation UIKit AVFoundation PhotosUI UniformTypeI
 PengVideoPrefs_PRIVATE_FRAMEWORKS := Preferences
 PengVideoPrefs_INSTALL_PATH := /Library/PreferenceBundles
 PengVideoPrefs_RESOURCE_DIRS := Resources
+PengVideoPrefs_RESOURCE_FILES := Info.plist
 
 include $(THEOS_MAKE_PATH)/bundle.mk

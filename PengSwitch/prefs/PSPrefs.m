@@ -1,5 +1,5 @@
 #import <UIKit/UIKit.h>
-#import <Preferences/PSListController.h>
+#import <Preferences/PSViewController.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
@@ -159,7 +159,7 @@ static UIImage *PSThumbnail(NSString *path) {
     if (image) CGImageRelease(image); CFRelease(source); return result;
 }
 
-@interface PSPrefsController : PSListController <PHPickerViewControllerDelegate>
+@interface PSPrefsController : PSViewController <PHPickerViewControllerDelegate>
 @property(nonatomic,strong) NSMutableDictionary *prefs;
 @property(nonatomic,strong) UIStackView *stack;
 @property(nonatomic,strong) UILabel *speedLabel;

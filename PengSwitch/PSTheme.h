@@ -7,17 +7,15 @@
 #include <unistd.h>
 #include <math.h>
 
+#import "PSGlobalAccess.h"
+
 // Header-only API shared by the injected runtime and Preferences preview.
-static NSString * const PSPreferencesPath = @"/var/mobile/Library/Preferences/com.penggg.dynamicswitch.plist";
-static NSString * const PSResourceDirectory = @"/var/mobile/Library/Application Support/PengSwitch";
-static CFStringRef const PSPreferencesNotification = CFSTR("com.penggg.dynamicswitch/changed");
 
 static inline NSArray<NSString *> *PSThemeNames(void) {
     return @[@"purple", @"blue", @"red", @"pink", @"green", @"aurora", @"sunset", @"sakura", @"nebula", @"firefly", @"rainbow", @"coral"];
 }
 static inline NSDictionary *PSReadPreferences(void) {
-    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:PSPreferencesPath];
-    return [d isKindOfClass:NSDictionary.class] ? d : @{};
+    return PSReadGlobalPreferences();
 }
 static inline BOOL PSBool(NSDictionary *d, NSString *key, BOOL fallback) {
     id n = d[key];
@@ -143,21 +141,32 @@ static inline UIImage *PSSafeImage(NSString *name) {
     // Failure sentinel avoids repeated disk I/O for missing/corrupt assets.
     NSString *failureKey=[@"invalid:" stringByAppendingString:name];
     if ([PSImageCache() objectForKey:failureKey]) return nil;
+    int dir=PSOpenGlobalReadOnly(PSResourceDirectory,YES), fd=-1;
+    // Authorization/initial directory absence must not poison the image cache.
+    if (dir<0) return nil;
     struct stat ds;
-    int dir=-1, fd=-1;
-    NSData *data=nil;
-    if (lstat(PSResourceDirectory.fileSystemRepresentation,&ds)==0 && S_ISDIR(ds.st_mode)) {
-        dir=open(PSResourceDirectory.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-        if (dir>=0) fd=openat(dir,name.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-        struct stat st;
-        if (fd>=0 && fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=16*1024*1024) {
-            NSMutableData *buffer=[NSMutableData dataWithLength:(NSUInteger)st.st_size];
-            size_t offset=0; ssize_t n;
-            while (offset<buffer.length && (n=read(fd,(uint8_t *)buffer.mutableBytes+offset,buffer.length-offset))>0) offset+=(size_t)n;
-            if (offset==buffer.length) data=buffer;
-        }
+    if (fstat(dir,&ds)!=0 || !S_ISDIR(ds.st_mode)) { close(dir); return nil; }
+    fd=openat(dir,name.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    int openError=fd<0 ? errno : 0;
+    if (fd<0 && PSReadWasDenied(openError)) {
+        PSRequestGlobalReadAccess();
+        fd=openat(dir,name.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+        if (fd<0 && PSReadWasDenied(errno)) { close(dir); return nil; }
     }
-    if (fd>=0) close(fd); if (dir>=0) close(dir);
+    NSData *data=nil;
+    struct stat st;
+    if (fd>=0 && fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=16*1024*1024) {
+        NSMutableData *buffer=[NSMutableData dataWithLength:(NSUInteger)st.st_size];
+        size_t offset=0;
+        while (offset<buffer.length) {
+            ssize_t n=read(fd,(uint8_t *)buffer.mutableBytes+offset,buffer.length-offset);
+            if (n<0 && errno==EINTR) continue;
+            if (n<=0) break;
+            offset+=(size_t)n;
+        }
+        if (offset==buffer.length) data=buffer;
+    }
+    if (fd>=0) close(fd); close(dir);
     CGImageSourceRef source=data ? CGImageSourceCreateWithData((__bridge CFDataRef)data,(__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO}) : NULL;
     UIImage *result=nil; NSUInteger cost=0;
     if (source) {

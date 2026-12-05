@@ -8,5 +8,5 @@ PengSwitchPrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 PengSwitchPrefs_FRAMEWORKS = UIKit Foundation Photos PhotosUI UniformTypeIdentifiers ImageIO QuartzCore
 PengSwitchPrefs_PRIVATE_FRAMEWORKS = Preferences
 PengSwitchPrefs_INSTALL_PATH = /Library/PreferenceBundles
-PengSwitchPrefs_RESOURCE_FILES = Info.plist
+PengSwitchPrefs_RESOURCE_FILES = Info.plist Root.plist
 include $(THEOS_MAKE_PATH)/bundle.mk

@@ -1,5 +1,6 @@
 name: Build Peng Dynamic Switch Rootless
-# 0.2.0: global UIKit app switches, smooth state transitions, shared live preview, iOS 15 minimum.
+# 0.2.1: adjustable visual thumb size (60–140%), default 100%; shared renderer and live preview.
+# Package description: 可自定义全局开关的动态效果；中文插件详情。
 # CI retry: use the real UIControl begin/endTrackingWithTouch:withEvent: preview selectors.
 
 on:
@@ -42,6 +43,7 @@ jobs:
         working-directory: PengSwitch
         run: |
           python3 verify_source.py
+          python3 prefs/generate_icon.py
           gmake clean package FINALPACKAGE=1 SDKVERSION=16.5
           DEB=$(ls packages/*.deb | head -1)
           # Do not ship the hosted macOS runner's uid/gid in rootless payloads.
@@ -66,4 +68,4 @@ jobs:
         run: |
           TAG="peng-switch-build-${GITHUB_RUN_NUMBER}"
           DEB=$(printf '%s\n' PengSwitch/packages/*.deb)
-          gh release create "$TAG" "$DEB" PengSwitch/packages/SHA256SUMS --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.0 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。新增全局标准UISwitch、开关平滑过渡与可点击实时预览，进入插件直接设置全部，无二级菜单。保留12主题、旋转速度及四路PNG/JPEG/GIF。最低部署iOS15.0，arm64+arm64e；iPhone13至15系列与iOS15至17为代码兼容目标，不代表所有组合有可用越狱或已实测。需要相容rootless越狱与注入环境；自绘/网页/控制中心按钮不保证覆盖。GitHub Actions真实编译及静态检查不等于真机交互通过。安装后注销，结束并重开设置及其他App；全新配置默认关闭。"
+          gh release create "$TAG" "$DEB" PengSwitch/packages/SHA256SUMS --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.1 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。插件详情改为中文，系统设置入口使用原创红黑三勾玉写轮眼图标（含2×/3×）。新增三款原创写轮眼风格内置主题（三勾玉、三刃万花筒、六芒万花筒），共15款默认合并为同页一张切换卡片，可点击图案/上一款/下一款循环选择，也可点击展开全部15款后直接选择，选中高亮并支持收起，无二级菜单；支持拇指大小60%至140%调节、默认100%、5%一档与一键恢复，拖动实时预览，同时应用ON/OFF及内置/自选素材；只改变拇指图案，不改轨道或原生点击区域，放大可能受宿主裁剪。保留全局标准UISwitch、平滑过渡、直接一页全部设置、旋转速度与四路PNG/JPEG/GIF。最低部署iOS15.0，arm64+arm64e；iPhone13至15系列与iOS15至17为代码兼容目标，不代表所有组合有可用越狱或已实测。需要真实libSandy依赖及相容rootless越狱注入；自绘/网页/控制中心按钮不保证覆盖。GitHub Actions真实编译及静态检查不等于真机交互通过。安装后注销，结束并重开设置及其他App；全新配置默认关闭。"

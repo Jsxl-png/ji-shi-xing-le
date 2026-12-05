@@ -1,7 +1,5 @@
 #import <UIKit/UIKit.h>
 #import <Preferences/PSViewController.h>
-#import <Preferences/PSListController.h>
-#import <Preferences/PSSpecifier.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
@@ -11,7 +9,9 @@
 #import <unistd.h>
 #import <errno.h>
 #import <math.h>
-#import "../PSTheme.h"
+#define PS_RENDERER_CLASS PSPreviewRenderer
+#import "../PSRenderer.h"
+#undef PS_RENDERER_CLASS
 
 static NSString * const PSPrefsPath = @"/var/mobile/Library/Preferences/com.penggg.dynamicswitch.plist";
 static NSString * const PSAssetsPath = @"/var/mobile/Library/Application Support/PengSwitch";
@@ -147,7 +147,7 @@ static BOOL PSInspectImage(NSString *path, NSString **reason, BOOL *isGIF) {
     if (!valid) *reason = @"图片超出安全预算或已损坏：最多 120 帧、边长 4096、单帧 1600 万 / 总计 9600 万像素。";
     return valid;
 }
-// Preview deliberately decodes only the first frame (<= 192 px); GIF bytes stay untouched on disk.
+// Material thumbnails decode only the first frame (<= 192 px); GIF bytes stay untouched on disk.
 static UIImage *PSThumbnail(NSString *path) {
     if (!path) return nil;
     NSData *encoded = PSAssetData(path);
@@ -163,50 +163,125 @@ static UIImage *PSThumbnail(NSString *path) {
     if (image) CGImageRelease(image); CFRelease(source); return result;
 }
 
-// Keep the principal class a standard list controller. Never replace its table view.
-@interface PSPrefsController : PSListController
+// A real UISwitch owns all touch handling and accessibility. Runtime skips this class;
+// the shared renderer supplies only non-interactive CALayers above the native control.
+@interface PSPreviewSwitch : UISwitch
+@property(nonatomic,strong) PSPreviewRenderer *previewRenderer;
+@property(nonatomic,copy) NSDictionary *previewPreferences;
+@property(nonatomic,copy) void (^previewStateDidChange)(BOOL on);
+@property(nonatomic,assign) BOOL previewVisible;
+@property(nonatomic,assign) BOOL previewUpdateQueued;
+@property(nonatomic,assign) BOOL previewAnimatePending;
+- (void)queuePreviewRefreshAnimated:(BOOL)animated;
 @end
 
-@implementation PSPrefsController
-- (NSMutableArray *)specifiers {
-    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
-    return _specifiers;
+@implementation PSPreviewSwitch
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) [self preparePreview];
+    return self;
 }
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"鹏的动态开关";
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if ((self = [super initWithCoder:coder])) [self preparePreview];
+    return self;
 }
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    // The card panel can change the same key; refresh when coming back.
-    PSSpecifier *enabledSpecifier = [self specifierForID:@"PengSwitchEnabled"];
-    if (enabledSpecifier) [self reloadSpecifier:enabledSpecifier animated:NO];
+- (void)preparePreview {
+    if (self.previewRenderer) return;
+    self.previewRenderer = [PSPreviewRenderer new];
+    self.previewRenderer.root.zPosition = 1000;
+    [self.layer addSublayer:self.previewRenderer.root];
+    self.accessibilityIdentifier = @"PengSwitchLivePreview";
+    self.accessibilityLabel = @"开关预览";
+    self.accessibilityHint = @"轻点或滑动切换预览，不会更改启用设置。";
+    [self addTarget:self action:@selector(previewValueChanged:) forControlEvents:UIControlEventValueChanged];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(previewWillResignActive:) name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(previewWillResignActive:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(previewDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(previewMotionChanged:) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
 }
-- (id)readPreferenceValue:(PSSpecifier *)specifier {
-    NSString *key = [specifier propertyForKey:@"key"];
-    if (![key isEqualToString:@"enabled"]) return [super readPreferenceValue:specifier];
-    id value = PSReadPrefs()[key];
-    return [value isKindOfClass:NSNumber.class] ? @([value boolValue]) : @NO;
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_previewRenderer stop];
 }
-- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
-    NSString *key = [specifier propertyForKey:@"key"];
-    if (![key isEqualToString:@"enabled"]) {
-        [super setPreferenceValue:value specifier:specifier];
-        return;
-    }
-    // Use the same atomic writer + Darwin notification as the card panel.
-    NSMutableDictionary *next = PSReadPrefs();
-    next[key] = @([value isKindOfClass:NSNumber.class] && [value boolValue]);
-    if (!PSWritePrefs(next)) {
-        [self reloadSpecifier:specifier animated:NO];
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的动态开关" message:@"偏好保存失败，未应用更改。请检查 /var/mobile/Library/Preferences 的写入权限。" preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
-        if (self.view.window && !self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
-    }
+- (BOOL)previewIsActive {
+    return self.previewVisible && self.window && !self.hidden && self.alpha > 0 && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
+- (void)setPreviewPreferences:(NSDictionary *)preferences {
+    // Override only this in-memory snapshot: previewing must never enable the tweak.
+    NSMutableDictionary *snapshot = [preferences mutableCopy] ?: [NSMutableDictionary dictionary];
+    snapshot[@"enabled"] = @YES;
+    _previewPreferences = [snapshot copy];
+    [self queuePreviewRefreshAnimated:NO];
+}
+- (void)setPreviewVisible:(BOOL)visible {
+    _previewVisible = visible;
+    if (!visible) [self.previewRenderer stop];
+    [self queuePreviewRefreshAnimated:NO];
+}
+- (void)previewValueChanged:(UISwitch *)sender {
+    // UIKit can deliver ValueChanged before its final state assignment. Read isOn
+    // once on the next main-queue turn, coalescing touch + setter + layout callbacks.
+    [self queuePreviewRefreshAnimated:YES];
+}
+- (void)queuePreviewRefreshAnimated:(BOOL)animated {
+    if (!self.previewRenderer) return;
+    self.previewAnimatePending |= animated;
+    if (self.previewUpdateQueued) return;
+    self.previewUpdateQueued = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PSPreviewSwitch *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        BOOL animate = strongSelf.previewAnimatePending;
+        strongSelf.previewUpdateQueued = NO; strongSelf.previewAnimatePending = NO;
+        BOOL active = [strongSelf previewIsActive];
+        strongSelf.previewRenderer.root.hidden = strongSelf.isTracking || strongSelf.hidden || strongSelf.alpha <= 0;
+        if (!active) [strongSelf.previewRenderer stop];
+        // While dragging, native UISwitch visuals follow the finger. Preserve the
+        // renderer's pre-gesture state until release so ValueChanged can animate.
+        if (strongSelf.isTracking && active) {
+            if (UIAccessibilityIsReduceMotionEnabled()) [strongSelf.previewRenderer stop];
+            return;
+        }
+        BOOL rtl = strongSelf.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+        [strongSelf.previewRenderer applyPreferences:strongSelf.previewPreferences ?: @{} on:strongSelf.isOn bounds:strongSelf.bounds rtl:rtl enabled:strongSelf.enabled active:active animated:animate && active];
+        if (strongSelf.previewStateDidChange) strongSelf.previewStateDidChange(strongSelf.isOn);
+    });
+}
+- (void)setOn:(BOOL)on { [super setOn:on]; [self queuePreviewRefreshAnimated:NO]; }
+- (void)setOn:(BOOL)on animated:(BOOL)animated { [super setOn:on animated:animated]; [self queuePreviewRefreshAnimated:animated]; }
+- (void)setEnabled:(BOOL)enabled { [super setEnabled:enabled]; [self queuePreviewRefreshAnimated:NO]; }
+- (BOOL)beginTracking:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL tracking = [super beginTracking:touch withEvent:event];
+    if (tracking) self.previewRenderer.root.hidden = YES;
+    return tracking;
+}
+- (void)endTracking:(UITouch *)touch withEvent:(UIEvent *)event {
+    [super endTracking:touch withEvent:event];
+    [self queuePreviewRefreshAnimated:YES];
+}
+- (void)cancelTrackingWithEvent:(UIEvent *)event {
+    [super cancelTrackingWithEvent:event];
+    [self queuePreviewRefreshAnimated:YES];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.previewRenderer.root.superlayer != self.layer) [self.layer addSublayer:self.previewRenderer.root];
+    [self queuePreviewRefreshAnimated:NO];
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) [self.previewRenderer stop];
+    [self queuePreviewRefreshAnimated:NO];
+}
+- (void)previewWillResignActive:(NSNotification *)notification { [self.previewRenderer stop]; }
+- (void)previewDidBecomeActive:(NSNotification *)notification { [self queuePreviewRefreshAnimated:NO]; }
+- (void)previewMotionChanged:(NSNotification *)notification { [self queuePreviewRefreshAnimated:NO]; }
 @end
 
-@interface PSCardController : PSViewController <PHPickerViewControllerDelegate>
+// PreferenceLoader opens this proper PSViewController directly; all controls live
+// on its first page, without replacing any PSListController table view.
+@interface PSPrefsController : PSViewController <PHPickerViewControllerDelegate>
 @property(nonatomic,strong) NSMutableDictionary *prefs;
 @property(nonatomic,strong) UIStackView *stack;
 @property(nonatomic,strong) UILabel *speedLabel;
@@ -216,11 +291,13 @@ static UIImage *PSThumbnail(NSString *path) {
 @property(nonatomic,strong) NSMutableArray<UIButton *> *themeButtons;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UISwitch *> *toggles;
 @property(nonatomic,strong) UISlider *speedSlider;
+@property(nonatomic,strong) PSPreviewSwitch *previewSwitch;
+@property(nonatomic,strong) UILabel *previewStateLabel;
 @property(nonatomic,copy) NSString *pickerKey;
 @property(nonatomic,strong) dispatch_queue_t importQueue;
 @end
 
-@implementation PSCardController
+@implementation PSPrefsController
 // PSViewController supports both init and the legacy initForContentSize: loader path.
 // No UI work belongs in either initializer; install our own UIView in loadView.
 - (void)loadView {
@@ -251,7 +328,30 @@ static UIImage *PSThumbnail(NSString *path) {
     [hero addArrangedSubview:[self label:@"鹏的动态开关" size:29 color:UIColor.whiteColor]];
     [hero addArrangedSubview:[self label:@"让每一次切换，都有自己的光。" size:14 color:UIColor.lightGrayColor]];
     [hero addArrangedSubview:[self label:@"作者 鹏gg  ·  原创动态主题" size:12 color:PSPurple()]];
-    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"默认关闭，手动开启后应用个性开关" to:hero];
+    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"默认关闭；开启后应用于允许加载插件的 App 中常见标准 UISwitch" to:hero];
+    UIStackView *livePreview = [self card];
+    [livePreview addArrangedSubview:[self label:@"开关预览" size:19 color:UIColor.whiteColor]];
+    [livePreview addArrangedSubview:[self label:@"轻点或滑动下方开关，实时体验 ON / OFF。\n预览独立于总开关，不会修改启用设置。" size:12 color:UIColor.lightGrayColor]];
+    UIView *previewStage = [UIView new]; [previewStage.heightAnchor constraintEqualToConstant:84].active = YES;
+    self.previewSwitch = [[PSPreviewSwitch alloc] initWithFrame:CGRectMake(0, 0, 51, 31)];
+    self.previewSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    // Keep native 51 x 31 geometry; scale the entire control and its hit region.
+    self.previewSwitch.transform = CGAffineTransformMakeScale(1.6, 1.6);
+    [self.previewSwitch setOn:YES animated:NO];
+    [previewStage addSubview:self.previewSwitch];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.previewSwitch.widthAnchor constraintEqualToConstant:51], [self.previewSwitch.heightAnchor constraintEqualToConstant:31],
+        [self.previewSwitch.centerXAnchor constraintEqualToAnchor:previewStage.centerXAnchor], [self.previewSwitch.centerYAnchor constraintEqualToAnchor:previewStage.centerYAnchor]
+    ]];
+    [livePreview addArrangedSubview:previewStage];
+    self.previewStateLabel = [self label:@"预览状态：开启 ON" size:15 color:PSPurple()]; self.previewStateLabel.textAlignment = NSTextAlignmentCenter;
+    [livePreview addArrangedSubview:self.previewStateLabel];
+    __weak typeof(self) weakSelf = self;
+    self.previewSwitch.previewStateDidChange = ^(BOOL on) {
+        PSPrefsController *strongSelf = weakSelf;
+        strongSelf.previewStateLabel.text = on ? @"预览状态：开启 ON" : @"预览状态：关闭 OFF";
+    };
+    [livePreview addArrangedSubview:[self label:@"主题、动态周期与四个素材位置均实时应用；素材缩略图仍只显示首帧。系统开启“减弱动态效果”时预览也会减少动画。" size:11 color:UIColor.lightGrayColor]];
     UIStackView *themes = [self card];
     [themes addArrangedSubview:[self label:@"内置主题" size:19 color:UIColor.whiteColor]];
     [themes addArrangedSubview:[self label:@"12 款原创光影 · 点击即可切换" size:12 color:UIColor.lightGrayColor]];
@@ -280,11 +380,11 @@ static UIImage *PSThumbnail(NSString *path) {
     [self.speedSlider addTarget:self action:@selector(speedCommitted:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [motion addArrangedSubview:self.speedSlider]; [motion addArrangedSubview:[self label:@"0.6 秒 · 更快                       8.0 秒 · 更舒缓" size:11 color:UIColor.lightGrayColor]];
     UIStackView *assets = [self card]; [assets addArrangedSubview:[self label:@"自定义素材" size:19 color:UIColor.whiteColor]];
-    [assets addArrangedSubview:[self label:@"四个位置独立导入 · 图片 / GIF\nGIF 原始字节保留；面板仅显示首帧，避免预览占用内存。" size:12 color:UIColor.lightGrayColor]];
+    [assets addArrangedSubview:[self label:@"四个位置独立导入 · 图片 / GIF\nGIF 原始字节保留；下方缩略图只显示首帧，上方开关预览使用实际动态素材。" size:12 color:UIColor.lightGrayColor]];
     NSArray *titles = @[@"ON · 拇指",@"OFF · 拇指",@"ON · 轨道",@"OFF · 轨道"];
     for (NSUInteger i = 0; i < 4; i++) [self addAsset:PSAssetKeys()[i] title:titles[i] to:assets];
     UIButton *clear = [self actionButton:@"清除全部自定义素材" action:@selector(clearAllTapped:)]; [clear setTitleColor:[UIColor colorWithRed:1 green:.48 blue:.63 alpha:1] forState:UIControlStateNormal]; [assets addArrangedSubview:clear];
-    [self.stack addArrangedSubview:[self label:@"仅作用于设置与 SpringBoard 内的标准 UISwitch。\n不会向第三方 App 全局注入。\n未导入素材或素材无效时，自动回退到所选内置主题。\n通过系统照片选择器按需访问，不读取整个照片库。" size:12 color:UIColor.lightGrayColor]];
+    [self.stack addArrangedSubview:[self label:@"作用范围：允许加载本插件的 App 中常见标准 UISwitch（包括设置中的标准开关），实际覆盖取决于越狱环境及注入配置。\n不保证覆盖 App 自绘开关、非标准控件或控制中心。\n未导入素材或素材无效时，自动回退到所选内置主题。\n通过系统照片选择器按需访问，不读取整个照片库。\n需要兼容的越狱与插件注入环境；不代表所有机型、iOS 版本均已实测或存在可用越狱。" size:12 color:UIColor.lightGrayColor]];
     [self refresh];
 }
 - (UILabel *)label:(NSString *)text size:(CGFloat)size color:(UIColor *)color {
@@ -317,6 +417,7 @@ static UIImage *PSThumbnail(NSString *path) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    self.previewSwitch.previewVisible = NO;
     // Presenting PHPicker is not cancellation. Leaving the preferences stack is.
     if (self.isMovingFromParentViewController || self.isBeingDismissed || self.navigationController.isBeingDismissed) {
         for (NSString *key in PSAssetKeys()) self.tokens[key] = NSUUID.UUID.UUIDString;
@@ -324,6 +425,14 @@ static UIImage *PSThumbnail(NSString *path) {
     }
 }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.navigationController.navigationBar.tintColor = PSPurple(); if (self.stack) { self.prefs = PSReadPrefs(); [self refresh]; } }
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; self.previewSwitch.previewVisible = YES; }
+- (void)refreshPreview {
+    // Speed scrubbing is local/live; only speedCommitted: writes the setting.
+    NSMutableDictionary *preview = [self.prefs mutableCopy];
+    if (self.speedSlider) preview[@"speed"] = @(self.speedSlider.value);
+    self.previewSwitch.previewPreferences = preview;
+    // Never assign previewSwitch.on here: theme/import refreshes retain its state.
+}
 - (void)refresh {
     for (NSString *key in self.toggles) { id value = self.prefs[key]; self.toggles[key].on = [value isKindOfClass:NSNumber.class] ? [value boolValue] : [PSDefaults()[key] boolValue]; }
     NSString *theme = [self.prefs[@"theme"] isKindOfClass:NSString.class] ? self.prefs[@"theme"] : @"purple";
@@ -353,9 +462,9 @@ static UIImage *PSThumbnail(NSString *path) {
     self.prefs = next; return YES;
 }
 - (void)themeTapped:(UIButton *)sender { [self saveValue:sender.accessibilityIdentifier key:@"theme"]; [self refresh]; }
-- (void)toggleChanged:(UISwitch *)sender { [self saveValue:@(sender.isOn) key:sender.accessibilityIdentifier]; }
-- (void)speedChanged:(UISlider *)sender { self.speedLabel.text = [NSString stringWithFormat:@"动态周期   %.1f 秒", sender.value]; sender.accessibilityLabel = @"动态周期（秒）"; sender.accessibilityValue = [NSString stringWithFormat:@"%.1f",sender.value]; }
-- (void)speedCommitted:(UISlider *)sender { [self saveValue:@(roundf(sender.value * 10) / 10) key:@"speed"]; }
+- (void)toggleChanged:(UISwitch *)sender { [self saveValue:@(sender.isOn) key:sender.accessibilityIdentifier]; [self refreshPreview]; }
+- (void)speedChanged:(UISlider *)sender { self.speedLabel.text = [NSString stringWithFormat:@"动态周期   %.1f 秒", sender.value]; sender.accessibilityLabel = @"动态周期（秒）"; sender.accessibilityValue = [NSString stringWithFormat:@"%.1f",sender.value]; [self refreshPreview]; }
+- (void)speedCommitted:(UISlider *)sender { [self saveValue:@(roundf(sender.value * 10) / 10) key:@"speed"]; [self refreshPreview]; }
 - (void)clearTapped:(UIButton *)sender {
     NSString *key = sender.accessibilityIdentifier; self.tokens[key] = NSUUID.UUID.UUIDString;
     id old = PSReadPrefs()[key]; if ([self saveValue:nil key:key]) PSDeleteAsset(old); [self refresh];
@@ -365,7 +474,7 @@ static UIImage *PSThumbnail(NSString *path) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"清除全部" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        PSCardController *strongSelf = weakSelf; if (!strongSelf) return;
+        PSPrefsController *strongSelf = weakSelf; if (!strongSelf) return;
         NSMutableDictionary *next = PSReadPrefs(); NSMutableArray *old = [NSMutableArray array]; BOOL changed = NO;
         for (NSString *key in PSAssetKeys()) { strongSelf.tokens[key] = NSUUID.UUID.UUIDString; if (next[key]) { [old addObject:next[key]]; [next removeObjectForKey:key]; changed = YES; } }
         if (!changed || PSWritePrefs(next)) { for (id name in old) PSDeleteAsset(name); strongSelf.prefs = next; [strongSelf refresh]; }
@@ -412,7 +521,7 @@ static UIImage *PSThumbnail(NSString *path) {
                     }
                     NSString *finishedName = name;
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        PSCardController *strongSelf = weakSelf;
+                        PSPrefsController *strongSelf = weakSelf;
                         if (!strongSelf || ![strongSelf.tokens[key] isEqualToString:token]) { PSDeleteAsset(finishedName); return; }
                         if (!finishedName) { [strongSelf refresh]; [strongSelf message:issue ?: @"素材无法导入。请尝试其他图片。"]; return; }
                         id old = PSReadPrefs()[key];

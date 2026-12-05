@@ -1,5 +1,5 @@
 ARCHS = arm64 arm64e
-TARGET = iphone:clang:16.5:16.0
+TARGET = iphone:clang:16.5:15.0
 THEOS_PACKAGE_SCHEME = rootless
 include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME = PengSwitchPrefs
@@ -7,6 +7,7 @@ PengSwitchPrefs_FILES = PSPrefs.m
 PengSwitchPrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 PengSwitchPrefs_FRAMEWORKS = UIKit Foundation Photos PhotosUI UniformTypeIdentifiers ImageIO QuartzCore
 PengSwitchPrefs_PRIVATE_FRAMEWORKS = Preferences
+PengSwitchPrefs_LIBRARIES = sandy
 PengSwitchPrefs_INSTALL_PATH = /Library/PreferenceBundles
-PengSwitchPrefs_RESOURCE_FILES = Info.plist Root.plist
+PengSwitchPrefs_RESOURCE_FILES = Info.plist
 include $(THEOS_MAKE_PATH)/bundle.mk

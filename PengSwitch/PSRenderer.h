@@ -48,13 +48,13 @@
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         _root=[CALayer layer]; _root.name=@"PengSwitch.Decoration";
         _root.zPosition=1000; _root.bounds=CGRectMake(0,0,51,31);
+        _root.masksToBounds=NO;
         _track=[CALayer layer]; _track.frame=_root.bounds;
         _track.cornerRadius=15.5; _track.masksToBounds=YES;
         _thumb=[CALayer layer]; _thumb.bounds=CGRectMake(0,0,27,27);
-        _thumb.position=CGPointMake(15.5,15.5);
+        _thumb.position=CGPointMake(15.5,15.5); _thumb.masksToBounds=NO;
         _spin=[CALayer layer]; _spin.bounds=_thumb.bounds;
-        _spin.position=CGPointMake(13.5,13.5);
-        _spin.cornerRadius=13.5; _spin.masksToBounds=YES;
+        _spin.position=CGPointMake(13.5,13.5); _spin.masksToBounds=NO;
         [_root addSublayer:_track]; [_root addSublayer:_thumb];
         [_thumb addSublayer:_spin];
         NSMutableArray *tracks=[NSMutableArray arrayWithCapacity:2];
@@ -62,6 +62,7 @@
         for (NSUInteger i=0;i<2;i++) {
             CALayer *t=[CALayer layer], *h=[CALayer layer];
             t.frame=_track.bounds; h.frame=_spin.bounds;
+            h.cornerRadius=13.5; h.masksToBounds=YES;
             for (CALayer *layer in @[t,h]) {
                 layer.contentsGravity=kCAGravityResize; layer.contentsScale=2;
                 layer.opacity=i==0 ? 1 : 0;
@@ -225,15 +226,17 @@
     self.root.transform=CATransform3DMakeScale(scale,scale,1);
     self.root.position=CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds));
     self.root.opacity=enabled ? 1 : .45;
-    // Decoration only: native centers/track stay fixed, even while spin rotates.
-    CGFloat thumbSide=27.0*PSThumbScale(prefs);
-    CGRect thumbBounds=CGRectMake(0,0,thumbSide,thumbSide);
-    CGPoint thumbCenter=CGPointMake(thumbSide/2.0,thumbSide/2.0);
-    self.thumb.bounds=thumbBounds;
-    self.spin.bounds=thumbBounds; self.spin.position=thumbCenter;
-    self.spin.cornerRadius=thumbSide/2.0;
-    for (CALayer *layer in self.thumbs) {
-        layer.bounds=thumbBounds; layer.position=thumbCenter;
+    // Decoration only: native centers/track and nominal 27 pt thumb/spin stay fixed.
+    // Each state owns its circle, so outgoing/incoming art keeps its own size while
+    // crossfading under the shared rotation. No common 27 pt mask clips large art.
+    // At 180% the diameter is 48.6 pt: 8.8 pt beyond the 31 pt track envelope.
+    // Our parents allow overflow, but clipping by the host/ancestors is unavoidable.
+    for (NSUInteger i=0;i<2;i++) {
+        CGFloat thumbSide=27.0*PSThumbScaleForState(prefs,i==1);
+        CALayer *layer=self.thumbs[i];
+        layer.bounds=CGRectMake(0,0,thumbSide,thumbSide);
+        layer.position=CGPointMake(13.5,13.5);
+        layer.cornerRadius=thumbSide/2.0;
     }
     [self loadState:on];
 

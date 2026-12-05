@@ -1,140 +1,166 @@
 #import "PSTheme.h"
 #import <objc/runtime.h>
 
+// Decoration is CALayer-only. Never insert/reorder UIView subviews of UISwitch:
+// its private visual element and gesture recognizers remain entirely native.
 static NSDictionary *PSPrefs;
 static NSUInteger PSGeneration=1;
 static BOOL PSInactive=NO;
-static NSHashTable *PSLive;
-static char PSOverlayKey, PSGuardKey;
+static NSHashTable<UISwitch *> *PSControls;
+static char PSDecorationKey, PSGuardKey;
+static void PSUpdate(UISwitch *control);
 
-@interface PSOverlay : UIView
-@property(nonatomic,strong) UIImageView *track;
-@property(nonatomic,strong) UIImageView *thumb;
+@interface PSDecoration : NSObject
 @property(nonatomic,weak) UISwitch *owner;
+@property(nonatomic,strong) CALayer *root;
+@property(nonatomic,strong) CALayer *track;
+@property(nonatomic,strong) CALayer *thumb;
+@property(nonatomic,strong) UIImage *trackImage;
+@property(nonatomic,strong) UIImage *thumbImage;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) BOOL lastOn;
 @property(nonatomic) BOOL loaded;
+@property(nonatomic) BOOL queued;
 @property(nonatomic,copy) NSString *motion;
-- (void)refresh;
+- (void)nativeValueChanged:(UISwitch *)sender;
+- (void)scheduleRefresh;
+- (void)stop;
 @end
 
-static void PSUpdate(UISwitch *control);
-@implementation PSOverlay
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self=[super initWithFrame:frame])) {
-        self.userInteractionEnabled=NO;
-        self.isAccessibilityElement=NO;
-        self.accessibilityElementsHidden=YES;
-        _track=[UIImageView new]; _thumb=[UIImageView new];
-        for (UIImageView *v in @[_track,_thumb]) {
-            v.userInteractionEnabled=NO;
-            v.contentMode=UIViewContentModeScaleToFill;
-            [self addSubview:v];
+@implementation PSDecoration
+- (instancetype)init {
+    if ((self=[super init])) {
+        _root=[CALayer layer]; _track=[CALayer layer]; _thumb=[CALayer layer];
+        _root.name=@"PengSwitch.Decoration"; _root.zPosition=1000;
+        _root.bounds=CGRectMake(0,0,51,31);
+        _track.frame=CGRectMake(0,0,51,31); _track.cornerRadius=15.5;
+        _thumb.bounds=CGRectMake(0,0,27,27); _thumb.cornerRadius=13.5;
+        for (CALayer *layer in @[_track,_thumb]) {
+            layer.contentsGravity=kCAGravityResize; layer.masksToBounds=YES;
+            layer.contentsScale=2; [_root addSublayer:layer];
         }
-        _track.clipsToBounds=YES; _thumb.clipsToBounds=YES;
-        self.bounds=CGRectMake(0,0,51,31);
     }
     return self;
 }
-- (void)refresh { if (self.owner) PSUpdate(self.owner); }
+- (void)stop {
+    [self.track removeAnimationForKey:@"ps.frames"];
+    [self.thumb removeAnimationForKey:@"ps.frames"];
+    [self.track removeAnimationForKey:@"ps.breathe"];
+    [self.thumb removeAnimationForKey:@"ps.rotate"];
+    self.motion=nil;
+}
+- (void)scheduleRefresh {
+    if (self.queued) return; self.queued=YES;
+    __weak PSDecoration *weakSelf=self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PSDecoration *strongSelf=weakSelf; if (!strongSelf) return;
+        strongSelf.queued=NO;
+        UISwitch *owner=strongSelf.owner; if (owner) PSUpdate(owner);
+    });
+}
+- (void)nativeValueChanged:(UISwitch *)sender {
+    // User gestures need not call public setOn:. Observe the native event, and
+    // resample after all original settings handlers (including rejected changes).
+    [self scheduleRefresh];
+}
 @end
 
-static void PSSetPicture(UIImageView *view, UIImage *image, BOOL run) {
-    NSArray *frames=image.images;
-    if (frames.count>1) {
-        if (view.animationImages!=frames) {
-            [view stopAnimating]; view.animationImages=frames;
-            view.animationDuration=image.duration; view.animationRepeatCount=0;
-        }
-        view.image=frames.firstObject;
-        if (run && !view.isAnimating) [view startAnimating];
-        if (!run && view.isAnimating) [view stopAnimating];
-    } else {
-        [view stopAnimating]; view.animationImages=nil; view.image=image;
-    }
+static void PSSetContents(CALayer *layer, UIImage *image) {
+    UIImage *first=image.images.firstObject ?: image;
+    layer.contents=first.CGImage ? (__bridge id)first.CGImage : nil;
+}
+static void PSAnimateFrames(CALayer *layer, UIImage *image, BOOL run) {
+    [layer removeAnimationForKey:@"ps.frames"];
+    if (!run || image.images.count<2) return;
+    NSMutableArray *values=[NSMutableArray arrayWithCapacity:image.images.count];
+    for (UIImage *frame in image.images) if (frame.CGImage) [values addObject:(__bridge id)frame.CGImage];
+    if (values.count<2) return;
+    CAKeyframeAnimation *animation=[CAKeyframeAnimation animationWithKeyPath:@"contents"];
+    animation.values=values; animation.calculationMode=kCAAnimationDiscrete;
+    animation.duration=MAX(.1,image.duration); animation.repeatCount=HUGE_VALF;
+    [layer addAnimation:animation forKey:@"ps.frames"];
 }
 
 static void PSUpdate(UISwitch *control) {
-    // Constructor-time setters must not trigger preferences, decoding or drawing.
-    if (!control.window && !objc_getAssociatedObject(control,&PSOverlayKey)) return;
+    if (![NSThread isMainThread]) return;
+    PSDecoration *decoration=objc_getAssociatedObject(control,&PSDecorationKey);
+    if (!control.window) {
+        if (decoration) { [decoration stop]; decoration.root.hidden=YES; }
+        return;
+    }
     if ([objc_getAssociatedObject(control,&PSGuardKey) boolValue]) return;
     objc_setAssociatedObject(control,&PSGuardKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
-        // First preference read and all UIKit artwork are deferred to real UI work.
+        if (!PSControls) PSControls=[NSHashTable weakObjectsHashTable];
+        [PSControls addObject:control];
         if (!PSPrefs) PSPrefs=PSReadPreferences();
-        PSOverlay *overlay=objc_getAssociatedObject(control,&PSOverlayKey);
         CGRect bounds=control.bounds;
         CGFloat ratio=bounds.size.height>0 ? bounds.size.width/bounds.size.height : 0;
         BOOL standard=isfinite(ratio) && fabs(ratio-(51.0/31.0))<.12 && bounds.size.height>=20 && bounds.size.height<=62;
-        if (!standard || !PSBool(PSPrefs,@"enabled",YES)) {
-            [overlay.track stopAnimating]; [overlay.thumb stopAnimating];
-            [overlay.track.layer removeAllAnimations]; [overlay.thumb.layer removeAllAnimations];
-            overlay.motion=nil; [overlay removeFromSuperview]; return;
+        // Opt in only: no settings saved means the native control stays untouched.
+        BOOL enabled=PSBool(PSPrefs,@"enabled",NO);
+        if (!enabled || !standard) {
+            [decoration stop]; [decoration.root removeFromSuperlayer]; return;
         }
-        if (!overlay) {
-            overlay=[[PSOverlay alloc] initWithFrame:CGRectZero]; overlay.owner=control;
-            objc_setAssociatedObject(control,&PSOverlayKey,overlay,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (!PSLive) PSLive=[NSHashTable weakObjectsHashTable];
-            [PSLive addObject:overlay];
+        if (!decoration) {
+            decoration=[PSDecoration new]; decoration.owner=control;
+            objc_setAssociatedObject(control,&PSDecorationKey,decoration,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [control addTarget:decoration action:@selector(nativeValueChanged:) forControlEvents:UIControlEventValueChanged];
         }
-        if (overlay.superview!=control) [control addSubview:overlay];
-        [control bringSubviewToFront:overlay];
-        CGRect b=control.bounds;
-        CGFloat scale=MIN(b.size.width/51.0,b.size.height/31.0);
-        if (!isfinite(scale) || scale<=0) scale=1;
-        overlay.transform=CGAffineTransformMakeScale(scale,scale);
-        overlay.center=CGPointMake(CGRectGetMidX(b),CGRectGetMidY(b));
-        overlay.track.frame=CGRectMake(0,0,51,31); overlay.track.layer.cornerRadius=15.5;
-        BOOL right=control.on != (control.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft);
-        overlay.thumb.bounds=CGRectMake(0,0,27,27);
-        overlay.thumb.center=CGPointMake(right ? 35.5 : 15.5,15.5);
-        overlay.thumb.layer.cornerRadius=13.5;
-        BOOL run=control.window && control.enabled && !control.hidden && control.alpha>0 && !PSInactive &&
-            UIApplication.sharedApplication.applicationState==UIApplicationStateActive && !UIAccessibilityIsReduceMotionEnabled();
-        run=run && PSBool(PSPrefs,@"continuous",YES);
-        overlay.alpha=control.enabled ? 1 : .45;
-        if (!overlay.loaded || overlay.generation!=PSGeneration || overlay.lastOn!=control.on) {
-            PSSetPicture(overlay.track,PSResolvedImage(PSPrefs,control.on,NO),run);
-            PSSetPicture(overlay.thumb,PSResolvedImage(PSPrefs,control.on,YES),run);
-            overlay.loaded=YES; overlay.generation=PSGeneration; overlay.lastOn=control.on;
-        } else {
-            for (UIImageView *v in @[overlay.track,overlay.thumb]) {
-                if (run && v.animationImages.count && !v.isAnimating) [v startAnimating];
-                if (!run && v.isAnimating) [v stopAnimating];
-            }
+        if (decoration.root.superlayer!=control.layer) [control.layer addSublayer:decoration.root];
+        CGFloat scale=MIN(bounds.size.width/51.0,bounds.size.height/31.0);
+        decoration.root.transform=CATransform3DMakeScale(scale,scale,1);
+        decoration.root.position=CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds));
+        BOOL on=control.isOn;
+        BOOL right=on != (control.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft);
+        decoration.thumb.position=CGPointMake(right ? 35.5 : 15.5,15.5);
+        // Reveal the native visual during dragging; never alter its on/enabled,
+        // interaction, gesture recognizers, target/action, or accessibility state.
+        BOOL tracking=control.isTracking;
+        decoration.root.hidden=tracking || control.hidden || control.alpha<=0;
+        decoration.root.opacity=control.enabled ? 1 : .45;
+        BOOL run=!decoration.root.hidden && control.enabled && !PSInactive &&
+            UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
+            !UIAccessibilityIsReduceMotionEnabled() && PSBool(PSPrefs,@"continuous",YES);
+        BOOL changed=!decoration.loaded || decoration.generation!=PSGeneration || decoration.lastOn!=on;
+        if (changed) {
+            decoration.trackImage=PSResolvedImage(PSPrefs,on,NO);
+            decoration.thumbImage=PSResolvedImage(PSPrefs,on,YES);
+            PSSetContents(decoration.track,decoration.trackImage);
+            PSSetContents(decoration.thumb,decoration.thumbImage);
+            decoration.loaded=YES; decoration.generation=PSGeneration; decoration.lastOn=on;
         }
-        BOOL rotate=PSBool(PSPrefs,@"rotate",YES);
-        CGFloat speed=PSSpeed(PSPrefs);
+        BOOL rotate=PSBool(PSPrefs,@"rotate",YES); CGFloat speed=PSSpeed(PSPrefs);
         NSString *motion=[NSString stringWithFormat:@"%d:%d:%.3f",run,rotate,speed];
-        if (![overlay.motion isEqualToString:motion]) {
-            overlay.motion=motion;
-            [overlay.thumb.layer removeAnimationForKey:@"ps.rotate"];
-            [overlay.track.layer removeAnimationForKey:@"ps.breathe"];
+        if (changed || ![decoration.motion isEqualToString:motion]) {
+            [decoration stop]; decoration.motion=motion;
+            PSAnimateFrames(decoration.track,decoration.trackImage,run);
+            PSAnimateFrames(decoration.thumb,decoration.thumbImage,run);
             if (run) {
                 CABasicAnimation *pulse=[CABasicAnimation animationWithKeyPath:@"opacity"];
                 pulse.fromValue=@1; pulse.toValue=@.72; pulse.duration=speed;
                 pulse.autoreverses=YES; pulse.repeatCount=HUGE_VALF;
-                [overlay.track.layer addAnimation:pulse forKey:@"ps.breathe"];
+                [decoration.track addAnimation:pulse forKey:@"ps.breathe"];
                 if (rotate) {
                     CABasicAnimation *spin=[CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
                     spin.fromValue=@0; spin.toValue=@(M_PI*2); spin.duration=speed;
                     spin.repeatCount=HUGE_VALF;
-                    [overlay.thumb.layer addAnimation:spin forKey:@"ps.rotate"];
+                    [decoration.thumb addAnimation:spin forKey:@"ps.rotate"];
                 }
             }
         }
     } @finally {
+        [CATransaction commit];
         objc_setAssociatedObject(control,&PSGuardKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
-
 static void PSRefreshAll(void) {
-    for (PSOverlay *overlay in PSLive.allObjects) [overlay refresh];
+    for (UISwitch *control in PSControls.allObjects) PSUpdate(control);
 }
-static void PSChanged(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef info) {
+static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef name,const void *object,CFDictionaryRef info) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        PSPrefs=nil; PSGeneration++; PSClearImageCache();
-        if (PSLive.count) PSRefreshAll();
+        PSPrefs=nil; PSGeneration++; PSClearImageCache(); PSRefreshAll();
     });
 }
 
@@ -148,6 +174,7 @@ static void PSChanged(CFNotificationCenterRef center, void *observer, CFStringRe
 
 %ctor {
     @autoreleasepool {
+        // No screen access, decoding, view construction, or UIKit initialization.
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PSChanged,PSPreferencesNotification,NULL,CFNotificationSuspensionBehaviorCoalesce);
         NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
         for (NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationDidEnterBackgroundNotification,UIApplicationDidBecomeActiveNotification,UIAccessibilityReduceMotionStatusDidChangeNotification]) {

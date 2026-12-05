@@ -1,4 +1,5 @@
 name: Build Peng Dynamic Switch Rootless
+# Rebuild: custom card preferences use PSViewController rather than UITableView-based PSListController.
 
 on:
   push:

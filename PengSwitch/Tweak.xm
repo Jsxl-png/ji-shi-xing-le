@@ -1,188 +1,210 @@
 #import "PSTheme.h"
+#import "PSRenderer.h"
 #import <objc/runtime.h>
 
-// Decoration is CALayer-only. Never insert/reorder UIView subviews of UISwitch:
-// its private visual element and gesture recognizers remain entirely native.
+// All decoration is CALayer-only; never replace or reconfigure native visuals,
+// state, subviews, targets, gestures, hit testing or accessibility.
 static NSDictionary *PSPrefs;
-static NSUInteger PSGeneration=1;
 static BOOL PSInactive=NO;
 static NSHashTable<UISwitch *> *PSControls;
-static char PSDecorationKey, PSGuardKey;
-static void PSUpdate(UISwitch *control);
+// Configuration state is main-queue-owned; file I/O and libSandy XPC are not.
+static dispatch_queue_t PSLoadQueue;
+static BOOL PSLoadInFlight=NO, PSLoadAgain=NO, PSLoadAttempted=NO;
+static char PSDecorationKey, PSGuardKey, PSNativeMutationKey;
+static void PSUpdate(UISwitch *control, BOOL animated);
+static void PSRequestPreferences(BOOL force);
 
 @interface PSDecoration : NSObject
 @property(nonatomic,weak) UISwitch *owner;
-@property(nonatomic,strong) CALayer *root;
-@property(nonatomic,strong) CALayer *track;
-@property(nonatomic,strong) CALayer *thumb;
-@property(nonatomic,strong) UIImage *trackImage;
-@property(nonatomic,strong) UIImage *thumbImage;
-@property(nonatomic) NSUInteger generation;
-@property(nonatomic) BOOL lastOn;
-@property(nonatomic) BOOL loaded;
+@property(nonatomic,strong) PSRuntimeRenderer *renderer;
 @property(nonatomic) BOOL queued;
-@property(nonatomic,copy) NSString *motion;
 - (void)nativeValueChanged:(UISwitch *)sender;
 - (void)scheduleRefresh;
-- (void)stop;
 @end
 
 @implementation PSDecoration
 - (instancetype)init {
-    if ((self=[super init])) {
-        _root=[CALayer layer]; _track=[CALayer layer]; _thumb=[CALayer layer];
-        _root.name=@"PengSwitch.Decoration"; _root.zPosition=1000;
-        _root.bounds=CGRectMake(0,0,51,31);
-        _track.frame=CGRectMake(0,0,51,31); _track.cornerRadius=15.5;
-        _thumb.bounds=CGRectMake(0,0,27,27); _thumb.cornerRadius=13.5;
-        for (CALayer *layer in @[_track,_thumb]) {
-            layer.contentsGravity=kCAGravityResize; layer.masksToBounds=YES;
-            layer.contentsScale=2; [_root addSublayer:layer];
-        }
-    }
+    if ((self=[super init])) _renderer=[PSRuntimeRenderer new];
     return self;
 }
-- (void)stop {
-    [self.track removeAnimationForKey:@"ps.frames"];
-    [self.thumb removeAnimationForKey:@"ps.frames"];
-    [self.track removeAnimationForKey:@"ps.breathe"];
-    [self.thumb removeAnimationForKey:@"ps.rotate"];
-    self.motion=nil;
-}
 - (void)scheduleRefresh {
-    if (self.queued) return; self.queued=YES;
+    if (self.queued) return;
+    self.queued=YES;
     __weak PSDecoration *weakSelf=self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        PSDecoration *strongSelf=weakSelf; if (!strongSelf) return;
-        strongSelf.queued=NO;
-        UISwitch *owner=strongSelf.owner; if (owner) PSUpdate(owner);
+        PSDecoration *decoration=weakSelf;
+        if (!decoration) return;
+        decoration.queued=NO;
+        // Read actual isOn after every original handler, including veto/reversion.
+        UISwitch *owner=decoration.owner;
+        if (owner) PSUpdate(owner,YES);
     });
 }
 - (void)nativeValueChanged:(UISwitch *)sender {
-    // User gestures need not call public setOn:. Observe the native event, and
-    // resample after all original settings handlers (including rejected changes).
+    if (!PSPrefs) PSRequestPreferences(YES);
     [self scheduleRefresh];
 }
 @end
 
-static void PSSetContents(CALayer *layer, UIImage *image) {
-    UIImage *first=image.images.firstObject ?: image;
-    layer.contents=first.CGImage ? (__bridge id)first.CGImage : nil;
-}
-static void PSAnimateFrames(CALayer *layer, UIImage *image, BOOL run) {
-    [layer removeAnimationForKey:@"ps.frames"];
-    if (!run || image.images.count<2) return;
-    NSMutableArray *values=[NSMutableArray arrayWithCapacity:image.images.count];
-    for (UIImage *frame in image.images) if (frame.CGImage) [values addObject:(__bridge id)frame.CGImage];
-    if (values.count<2) return;
-    CAKeyframeAnimation *animation=[CAKeyframeAnimation animationWithKeyPath:@"contents"];
-    animation.values=values; animation.calculationMode=kCAAnimationDiscrete;
-    animation.duration=MAX(.1,image.duration); animation.repeatCount=HUGE_VALF;
-    [layer addAnimation:animation forKey:@"ps.frames"];
+static BOOL PSIsPreview(UISwitch *control) {
+    Class preview=NSClassFromString(@"PSPreviewSwitch");
+    return preview && [control isKindOfClass:preview];
 }
 
-static void PSUpdate(UISwitch *control) {
-    if (![NSThread isMainThread]) return;
+static void PSUpdate(UISwitch *control, BOOL animated) {
+    if (!NSThread.isMainThread || PSIsPreview(control)) return;
+    if ([objc_getAssociatedObject(control,&PSNativeMutationKey) unsignedIntegerValue]) return;
+    if ([objc_getAssociatedObject(control,&PSGuardKey) boolValue]) return;
     PSDecoration *decoration=objc_getAssociatedObject(control,&PSDecorationKey);
     if (!control.window) {
-        if (decoration) { [decoration stop]; decoration.root.hidden=YES; }
+        [decoration.renderer stop]; decoration.renderer.root.hidden=YES;
         return;
     }
-    if ([objc_getAssociatedObject(control,&PSGuardKey) boolValue]) return;
     objc_setAssociatedObject(control,&PSGuardKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         if (!PSControls) PSControls=[NSHashTable weakObjectsHashTable];
         [PSControls addObject:control];
-        if (!PSPrefs) PSPrefs=PSReadPreferences();
+        if (!PSPrefs) PSRequestPreferences(NO);
         CGRect bounds=control.bounds;
         CGFloat ratio=bounds.size.height>0 ? bounds.size.width/bounds.size.height : 0;
-        BOOL standard=isfinite(ratio) && fabs(ratio-(51.0/31.0))<.12 && bounds.size.height>=20 && bounds.size.height<=62;
-        // Opt in only: no settings saved means the native control stays untouched.
-        BOOL enabled=PSBool(PSPrefs,@"enabled",NO);
-        if (!enabled || !standard) {
-            [decoration stop]; [decoration.root removeFromSuperlayer]; return;
-        }
+        BOOL standard=isfinite(ratio) && fabs(ratio-(51.0/31.0))<.12 &&
+            bounds.size.height>=20 && bounds.size.height<=62;
+        // Observe events even after a failed initial load, without adding a
+        // decoration layer until enabled. This is also the retry trigger.
         if (!decoration) {
             decoration=[PSDecoration new]; decoration.owner=control;
             objc_setAssociatedObject(control,&PSDecorationKey,decoration,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            // UIControl does not retain targets; the association owns this target.
+            // Re-enabling/re-layout never adds a second target/action registration.
             [control addTarget:decoration action:@selector(nativeValueChanged:) forControlEvents:UIControlEventValueChanged];
         }
-        if (decoration.root.superlayer!=control.layer) [control.layer addSublayer:decoration.root];
-        CGFloat scale=MIN(bounds.size.width/51.0,bounds.size.height/31.0);
-        decoration.root.transform=CATransform3DMakeScale(scale,scale,1);
-        decoration.root.position=CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds));
-        BOOL on=control.isOn;
-        BOOL right=on != (control.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft);
-        decoration.thumb.position=CGPointMake(right ? 35.5 : 15.5,15.5);
-        // Reveal the native visual during dragging; never alter its on/enabled,
-        // interaction, gesture recognizers, target/action, or accessibility state.
+        // Opt-in only; removing our root completely restores the native control.
+        if (!PSBool(PSPrefs,@"enabled",NO) || !standard) {
+            [decoration.renderer stop]; [decoration.renderer.root removeFromSuperlayer];
+            return;
+        }
+        CALayer *root=decoration.renderer.root;
+        BOOL attaching=root.superlayer!=control.layer;
+        if (attaching) [control.layer addSublayer:root];
+        // While dragging, leave the original interactive visual visible. Do not
+        // consume the pending state change: release/event/layout will animate it.
         BOOL tracking=control.isTracking;
-        decoration.root.hidden=tracking || control.hidden || control.alpha<=0;
-        decoration.root.opacity=control.enabled ? 1 : .45;
-        BOOL run=!decoration.root.hidden && control.enabled && !PSInactive &&
-            UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
-            !UIAccessibilityIsReduceMotionEnabled() && PSBool(PSPrefs,@"continuous",YES);
-        BOOL changed=!decoration.loaded || decoration.generation!=PSGeneration || decoration.lastOn!=on;
-        if (changed) {
-            decoration.trackImage=PSResolvedImage(PSPrefs,on,NO);
-            decoration.thumbImage=PSResolvedImage(PSPrefs,on,YES);
-            PSSetContents(decoration.track,decoration.trackImage);
-            PSSetContents(decoration.thumb,decoration.thumbImage);
-            decoration.loaded=YES; decoration.generation=PSGeneration; decoration.lastOn=on;
+        root.hidden=tracking || control.hidden || control.alpha<=0;
+        BOOL appActive=!PSInactive &&
+            UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+        if (tracking) {
+            // Keep the pre-gesture state for the eventual animated ValueChanged.
+            // A background/reduce-motion notification must still stop all motion.
+            if (!appActive || UIAccessibilityIsReduceMotionEnabled()) [decoration.renderer stop];
+            return;
         }
-        BOOL rotate=PSBool(PSPrefs,@"rotate",YES); CGFloat speed=PSSpeed(PSPrefs);
-        NSString *motion=[NSString stringWithFormat:@"%d:%d:%.3f",run,rotate,speed];
-        if (changed || ![decoration.motion isEqualToString:motion]) {
-            [decoration stop]; decoration.motion=motion;
-            PSAnimateFrames(decoration.track,decoration.trackImage,run);
-            PSAnimateFrames(decoration.thumb,decoration.thumbImage,run);
-            if (run) {
-                CABasicAnimation *pulse=[CABasicAnimation animationWithKeyPath:@"opacity"];
-                pulse.fromValue=@1; pulse.toValue=@.72; pulse.duration=speed;
-                pulse.autoreverses=YES; pulse.repeatCount=HUGE_VALF;
-                [decoration.track addAnimation:pulse forKey:@"ps.breathe"];
-                if (rotate) {
-                    CABasicAnimation *spin=[CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-                    spin.fromValue=@0; spin.toValue=@(M_PI*2); spin.duration=speed;
-                    spin.repeatCount=HUGE_VALF;
-                    [decoration.thumb addAnimation:spin forKey:@"ps.rotate"];
-                }
-            }
-        }
+        BOOL active=!root.hidden && appActive;
+        BOOL rtl=control.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft;
+        [decoration.renderer applyPreferences:PSPrefs on:control.isOn bounds:bounds
+                                          rtl:rtl enabled:control.enabled active:active
+                                     animated:animated && !attaching];
     } @finally {
         [CATransaction commit];
         objc_setAssociatedObject(control,&PSGuardKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
+
 static void PSRefreshAll(void) {
-    for (UISwitch *control in PSControls.allObjects) PSUpdate(control);
+    for (UISwitch *control in PSControls.allObjects) PSUpdate(control,NO);
 }
-static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef name,const void *object,CFDictionaryRef info) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        PSPrefs=nil; PSGeneration++; PSClearImageCache(); PSRefreshAll();
+static void PSRequestPreferences(BOOL force) {
+    // Only callers on the main queue inspect lifecycle/load flags or PSPrefs.
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ PSRequestPreferences(force); });
+        return;
+    }
+    if (PSInactive || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
+    if (PSLoadInFlight) { if (force) PSLoadAgain=YES; return; }
+    // A failed nil snapshot is retryable by an event/foreground notification,
+    // never permanently cached as {}, and never retried on every layout.
+    if (!force && (PSPrefs || PSLoadAttempted)) return;
+    PSLoadAttempted=YES; PSLoadInFlight=YES;
+    if (!PSLoadQueue) PSLoadQueue=dispatch_queue_create("com.penggg.dynamicswitch.preferences",DISPATCH_QUEUE_SERIAL);
+    dispatch_async(PSLoadQueue, ^{
+        @autoreleasepool {
+            // Preflight BOTH fixed paths on this background queue. A successful
+            // open, not libSandy's status, proves access; close every descriptor.
+            int preferenceFile=PSOpenGlobalReadOnly(PSPreferencesPath,NO);
+            if (preferenceFile>=0) close(preferenceFile);
+            int directory=PSOpenGlobalReadOnly(PSResourceDirectory,YES);
+            if (directory>=0) close(directory);
+            NSDictionary *read=PSReadPreferences();
+            NSDictionary *snapshot=[read isKindOfClass:NSDictionary.class] ? [read copy] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                PSLoadInFlight=NO;
+                if (PSLoadAgain) {
+                    PSLoadAgain=NO;
+                    PSRequestPreferences(YES); // Do not publish a superseded read.
+                    return;
+                }
+                PSPrefs=snapshot;
+                PSClearImageCache();
+                for (UISwitch *control in PSControls.allObjects) {
+                    PSDecoration *decoration=objc_getAssociatedObject(control,&PSDecorationKey);
+                    [decoration.renderer invalidateImages];
+                }
+                PSRefreshAll();
+            });
+        }
     });
 }
+static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef name,const void *object,CFDictionaryRef info) {
+    dispatch_async(dispatch_get_main_queue(), ^{ PSRequestPreferences(YES); });
+}
 
+// Native setters can synchronously call one another or layoutSubviews. Suppress
+// intermediate refreshes so only the outer public setter decides animation intent.
+static NSUInteger PSBeginNativeMutation(UISwitch *control) {
+    NSUInteger depth=[objc_getAssociatedObject(control,&PSNativeMutationKey) unsignedIntegerValue];
+    objc_setAssociatedObject(control,&PSNativeMutationKey,@(depth+1),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return depth;
+}
+static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
+    objc_setAssociatedObject(control,&PSNativeMutationKey,depth ? @(depth) : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+%group PSAppSwitch
 %hook UISwitch
-- (void)layoutSubviews { %orig; PSUpdate(self); }
-- (void)didMoveToWindow { %orig; PSUpdate(self); }
-- (void)setOn:(BOOL)on animated:(BOOL)animated { %orig; PSUpdate(self); }
-- (void)setOn:(BOOL)on { %orig; PSUpdate(self); }
-- (void)setEnabled:(BOOL)enabled { %orig; PSUpdate(self); }
+- (void)layoutSubviews { %orig; PSUpdate(self,YES); }
+- (void)didMoveToWindow { %orig; PSUpdate(self,NO); }
+- (void)setOn:(BOOL)on animated:(BOOL)animated {
+    NSUInteger depth=PSBeginNativeMutation(self);
+    @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
+    if (!depth) PSUpdate(self,animated);
+}
+- (void)setOn:(BOOL)on {
+    NSUInteger depth=PSBeginNativeMutation(self);
+    @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
+    if (!depth) PSUpdate(self,NO);
+}
+- (void)setEnabled:(BOOL)enabled { %orig; PSUpdate(self,NO); }
+%end
 %end
 
 %ctor {
     @autoreleasepool {
-        // No screen access, decoding, view construction, or UIKit initialization.
+        // UIKit-linked daemons and extension processes must not install hooks or
+        // observers. SpringBoard and ordinary applications both have .app roots.
+        if (![NSBundle.mainBundle.bundlePath.pathExtension.lowercaseString isEqualToString:@"app"]) return;
+        %init(PSAppSwitch);
+        // No decoding, screen access, UI construction or preference I/O in ctor.
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,PSChanged,PSPreferencesNotification,NULL,CFNotificationSuspensionBehaviorCoalesce);
         NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
         for (NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationDidEnterBackgroundNotification,UIApplicationDidBecomeActiveNotification,UIAccessibilityReduceMotionStatusDidChangeNotification]) {
             [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-                if ([note.name isEqualToString:UIApplicationDidBecomeActiveNotification]) PSInactive=NO;
-                else if (![note.name isEqualToString:UIAccessibilityReduceMotionStatusDidChangeNotification]) PSInactive=YES;
+                if ([note.name isEqualToString:UIApplicationDidBecomeActiveNotification]) {
+                    PSInactive=NO; PSRequestPreferences(YES);
+                } else if (![note.name isEqualToString:UIAccessibilityReduceMotionStatusDidChangeNotification]) PSInactive=YES;
                 PSRefreshAll();
             }];
         }
+        // The queued callback, not ctor, checks UIKit activation and starts I/O.
+        dispatch_async(dispatch_get_main_queue(), ^{ PSRequestPreferences(NO); });
     }
 }

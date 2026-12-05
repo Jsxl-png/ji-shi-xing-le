@@ -1,5 +1,6 @@
 name: Build Peng Dynamic Switch Rootless
 # 0.2.0: global UIKit app switches, smooth state transitions, shared live preview, iOS 15 minimum.
+# CI retry: use the real UIControl begin/endTrackingWithTouch:withEvent: preview selectors.
 
 on:
   push:

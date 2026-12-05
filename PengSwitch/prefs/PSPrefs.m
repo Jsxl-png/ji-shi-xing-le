@@ -19,7 +19,15 @@ static const NSUInteger PSMaxBytes = 16 * 1024 * 1024;
 static UIColor *PSPurple(void) { return [UIColor colorWithRed:.66 green:.43 blue:1 alpha:1]; }
 static UIColor *PSCardColor(void) { return [UIColor colorWithRed:.105 green:.085 blue:.16 alpha:1]; }
 static NSArray<NSString *> *PSAssetKeys(void) { return @[@"thumbOn", @"thumbOff", @"trackOn", @"trackOff"]; }
-static NSDictionary *PSDefaults(void) { return @{@"enabled":@NO, @"theme":@"purple", @"continuous":@YES, @"rotate":@YES, @"speed":@2.4}; }
+static NSDictionary *PSDefaults(void) { return @{@"enabled":@NO, @"theme":@"purple", @"continuous":@YES, @"rotate":@YES, @"speed":@2.4, @"thumbScale":@1.0}; }
+static NSString *PSThemeDisplayName(NSString *theme) {
+    NSDictionary<NSString *, NSString *> *names = @{
+        @"purple":@"写轮风·紫", @"blue":@"写轮风·蓝", @"red":@"写轮风·红", @"pink":@"写轮风·粉", @"green":@"写轮风·绿",
+        @"aurora":@"极光", @"sunset":@"日落", @"sakura":@"樱花", @"nebula":@"星云", @"firefly":@"萤火花园", @"rainbow":@"彩虹云", @"coral":@"荧光珊瑚",
+        @"sharingan3":@"写轮眼·三勾玉", @"mangekyo3":@"万花筒·三刃", @"mangekyo6":@"万花筒·六芒"
+    };
+    return names[theme] ?: theme;
+}
 static BOOL PSRegularFile(NSString *path) {
     struct stat st; return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode);
 }
@@ -288,9 +296,19 @@ static UIImage *PSThumbnail(NSString *path) {
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UIImageView *> *assetViews;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UILabel *> *assetLabels;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, NSString *> *tokens;
-@property(nonatomic,strong) NSMutableArray<UIButton *> *themeButtons;
+@property(nonatomic,strong) UIButton *themeSelectorButton;
+@property(nonatomic,strong) UIImageView *themeTrackView;
+@property(nonatomic,strong) UIImageView *themeThumbView;
+@property(nonatomic,strong) UILabel *themeNameLabel;
+@property(nonatomic,strong) UILabel *themeIndexLabel;
+@property(nonatomic,strong) UIButton *themeExpansionButton;
+@property(nonatomic,strong) UIView *themeGridContainer;
+@property(nonatomic,strong) NSMutableDictionary<NSString *, UIButton *> *themeGridButtons;
+@property(nonatomic,assign) BOOL themesExpanded;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UISwitch *> *toggles;
 @property(nonatomic,strong) UISlider *speedSlider;
+@property(nonatomic,strong) UISlider *thumbScaleSlider;
+@property(nonatomic,strong) UILabel *thumbScaleLabel;
 @property(nonatomic,strong) PSPreviewSwitch *previewSwitch;
 @property(nonatomic,strong) UILabel *previewStateLabel;
 @property(nonatomic,copy) NSString *pickerKey;
@@ -309,7 +327,7 @@ static UIImage *PSThumbnail(NSString *path) {
     [super viewDidLoad];
     self.title = @"鹏的动态开关";
     self.prefs = PSReadPrefs(); self.assetViews = [NSMutableDictionary dictionary]; self.assetLabels = [NSMutableDictionary dictionary];
-    self.tokens = [NSMutableDictionary dictionary]; self.themeButtons = [NSMutableArray array]; self.toggles = [NSMutableDictionary dictionary];
+    self.tokens = [NSMutableDictionary dictionary]; self.toggles = [NSMutableDictionary dictionary];
     self.importQueue = dispatch_queue_create("com.penggg.dynamicswitch.import", DISPATCH_QUEUE_SERIAL);
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -354,23 +372,48 @@ static UIImage *PSThumbnail(NSString *path) {
     [livePreview addArrangedSubview:[self label:@"主题、动态周期与四个素材位置均实时应用；素材缩略图仍只显示首帧。系统开启“减弱动态效果”时预览也会减少动画。" size:11 color:UIColor.lightGrayColor]];
     UIStackView *themes = [self card];
     [themes addArrangedSubview:[self label:@"内置主题" size:19 color:UIColor.whiteColor]];
-    [themes addArrangedSubview:[self label:@"12 款原创光影 · 点击即可切换" size:12 color:UIColor.lightGrayColor]];
-    NSArray *keys = @[@"purple",@"blue",@"red",@"pink",@"green",@"aurora",@"sunset",@"sakura",@"nebula",@"firefly",@"rainbow",@"coral"];
-    NSArray *names = @[@"写轮风·紫",@"写轮风·蓝",@"写轮风·红",@"写轮风·粉",@"写轮风·绿",@"极光",@"日落",@"樱花",@"星云",@"萤火花园",@"彩虹云",@"荧光珊瑚"];
-    for (NSUInteger i = 0; i < keys.count; i += 2) {
+    [themes addArrangedSubview:[self label:@"15 款原创光影 · 轻点主题图切换下一款" size:12 color:UIColor.lightGrayColor]];
+    self.themeSelectorButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.themeSelectorButton.accessibilityIdentifier = @"PengSwitchThemeSelector"; self.themeSelectorButton.accessibilityLabel = @"切换下一款内置主题"; self.themeSelectorButton.accessibilityHint = @"轻点主题图，循环切换到下一款。不会改变上方预览的开关状态。";
+    self.themeSelectorButton.layer.cornerRadius = 14; self.themeSelectorButton.layer.borderWidth = 1.5; self.themeSelectorButton.layer.borderColor = PSPurple().CGColor; self.themeSelectorButton.backgroundColor = [PSPurple() colorWithAlphaComponent:.10];
+    [self.themeSelectorButton.heightAnchor constraintEqualToConstant:72].active = YES;
+    // Static artwork, not another UISwitch: native preview geometry/hit area stays unchanged.
+    self.themeTrackView = [UIImageView new]; self.themeTrackView.contentMode = UIViewContentModeScaleToFill; self.themeTrackView.translatesAutoresizingMaskIntoConstraints = NO; self.themeTrackView.userInteractionEnabled = NO; self.themeTrackView.isAccessibilityElement = NO;
+    self.themeThumbView = [UIImageView new]; self.themeThumbView.contentMode = UIViewContentModeScaleAspectFit; self.themeThumbView.translatesAutoresizingMaskIntoConstraints = NO; self.themeThumbView.userInteractionEnabled = NO; self.themeThumbView.isAccessibilityElement = NO;
+    [self.themeSelectorButton addSubview:self.themeTrackView]; [self.themeSelectorButton addSubview:self.themeThumbView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.themeTrackView.centerXAnchor constraintEqualToAnchor:self.themeSelectorButton.centerXAnchor], [self.themeTrackView.centerYAnchor constraintEqualToAnchor:self.themeSelectorButton.centerYAnchor],
+        [self.themeTrackView.widthAnchor constraintEqualToConstant:76.5], [self.themeTrackView.heightAnchor constraintEqualToConstant:46.5],
+        [self.themeThumbView.trailingAnchor constraintEqualToAnchor:self.themeTrackView.trailingAnchor constant:-3], [self.themeThumbView.centerYAnchor constraintEqualToAnchor:self.themeTrackView.centerYAnchor],
+        [self.themeThumbView.widthAnchor constraintEqualToConstant:40.5], [self.themeThumbView.heightAnchor constraintEqualToConstant:40.5]
+    ]];
+    [self.themeSelectorButton addTarget:self action:@selector(themeTapped:) forControlEvents:UIControlEventTouchUpInside]; [themes addArrangedSubview:self.themeSelectorButton];
+    self.themeNameLabel = [self label:@"" size:17 color:UIColor.whiteColor]; self.themeNameLabel.textAlignment = NSTextAlignmentCenter; self.themeNameLabel.isAccessibilityElement = YES; self.themeNameLabel.accessibilityIdentifier = @"PengSwitchCurrentThemeName"; self.themeNameLabel.accessibilityLabel = @"当前内置主题"; [themes addArrangedSubview:self.themeNameLabel];
+    self.themeIndexLabel = [self label:@"" size:12 color:PSPurple()]; self.themeIndexLabel.textAlignment = NSTextAlignmentCenter; self.themeIndexLabel.isAccessibilityElement = YES; self.themeIndexLabel.accessibilityIdentifier = @"PengSwitchCurrentThemeIndex"; self.themeIndexLabel.accessibilityLabel = @"主题序号"; [themes addArrangedSubview:self.themeIndexLabel];
+    UIStackView *themeNavigation = [UIStackView new]; themeNavigation.axis = UILayoutConstraintAxisHorizontal; themeNavigation.spacing = 10; themeNavigation.distribution = UIStackViewDistributionFillEqually;
+    UIButton *previousTheme = [self actionButton:@"上一款" action:@selector(previousThemeTapped:)]; previousTheme.accessibilityIdentifier = @"PengSwitchPreviousTheme";
+    UIButton *nextTheme = [self actionButton:@"下一款" action:@selector(nextThemeTapped:)]; nextTheme.accessibilityIdentifier = @"PengSwitchNextTheme";
+    [themeNavigation addArrangedSubview:previousTheme]; [themeNavigation addArrangedSubview:nextTheme]; [themes addArrangedSubview:themeNavigation];
+    self.themesExpanded = NO;
+    self.themeExpansionButton = [self actionButton:@"展开全部15款" action:@selector(toggleThemeGallery:)]; self.themeExpansionButton.accessibilityIdentifier = @"PengSwitchExpandAllThemes"; self.themeExpansionButton.accessibilityValue = @"已收起"; self.themeExpansionButton.accessibilityHint = @"在当前页面展开或收起全部主题，不改变所选主题。"; [themes addArrangedSubview:self.themeExpansionButton];
+    self.themeGridButtons = [NSMutableDictionary dictionary];
+    self.themeGridContainer = [UIView new]; self.themeGridContainer.accessibilityIdentifier = @"PengSwitchAllThemes";
+    UIStackView *themeGrid = [UIStackView new]; themeGrid.axis = UILayoutConstraintAxisVertical; themeGrid.spacing = 10; themeGrid.translatesAutoresizingMaskIntoConstraints = NO; [self.themeGridContainer addSubview:themeGrid];
+    // Let UIStackView collapse this wrapper to zero without fighting its contents.
+    NSLayoutConstraint *gridBottom = [themeGrid.bottomAnchor constraintEqualToAnchor:self.themeGridContainer.bottomAnchor]; gridBottom.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[[themeGrid.topAnchor constraintEqualToAnchor:self.themeGridContainer.topAnchor], [themeGrid.leadingAnchor constraintEqualToAnchor:self.themeGridContainer.leadingAnchor], [themeGrid.trailingAnchor constraintEqualToAnchor:self.themeGridContainer.trailingAnchor], gridBottom]];
+    NSArray<NSString *> *allThemes = PSThemeNames();
+    // Two columns leave readable names on small phones; multiline labels grow vertically.
+    for (NSUInteger i = 0; i < allThemes.count; i += 2) {
         UIStackView *row = [UIStackView new]; row.axis = UILayoutConstraintAxisHorizontal; row.spacing = 10; row.distribution = UIStackViewDistributionFillEqually;
-        for (NSUInteger j = i; j < MIN(i + 2, keys.count); j++) {
-            UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom]; button.accessibilityIdentifier = keys[j]; button.accessibilityLabel = names[j]; button.layer.cornerRadius = 14; button.layer.borderWidth = 1.5;
-            [button.heightAnchor constraintEqualToConstant:83].active = YES;
-            UIImageView *track = [[UIImageView alloc] initWithImage:PSThemeImage(keys[j], YES, NO)]; track.contentMode = UIViewContentModeScaleToFill; track.translatesAutoresizingMaskIntoConstraints = NO; track.userInteractionEnabled = NO;
-            UIImageView *thumb = [[UIImageView alloc] initWithImage:PSThemeImage(keys[j], YES, YES)]; thumb.contentMode = UIViewContentModeScaleAspectFit; thumb.translatesAutoresizingMaskIntoConstraints = NO;
-            UILabel *label = [self label:names[j] size:12 color:UIColor.whiteColor]; label.translatesAutoresizingMaskIntoConstraints = NO; label.textAlignment = NSTextAlignmentCenter;
-            [button addSubview:track]; [button addSubview:thumb]; [button addSubview:label];
-            [NSLayoutConstraint activateConstraints:@[[track.centerXAnchor constraintEqualToAnchor:button.centerXAnchor], [track.topAnchor constraintEqualToAnchor:button.topAnchor constant:10], [track.widthAnchor constraintEqualToConstant:59], [track.heightAnchor constraintEqualToConstant:35], [thumb.trailingAnchor constraintEqualToAnchor:track.trailingAnchor constant:-2], [thumb.centerYAnchor constraintEqualToAnchor:track.centerYAnchor], [thumb.widthAnchor constraintEqualToConstant:31], [thumb.heightAnchor constraintEqualToConstant:31], [label.topAnchor constraintEqualToAnchor:track.bottomAnchor constant:8], [label.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:2], [label.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-2]]];
-            [button addTarget:self action:@selector(themeTapped:) forControlEvents:UIControlEventTouchUpInside]; [self.themeButtons addObject:button]; [row addArrangedSubview:button];
+        for (NSUInteger j = i; j < MIN(i + 2, allThemes.count); j++) {
+            NSString *key = allThemes[j]; UIButton *button = [self themeGridButton:key]; self.themeGridButtons[key] = button; [row addArrangedSubview:button];
         }
-        [themes addArrangedSubview:row];
+        if (row.arrangedSubviews.count == 1) { UIView *spacer = [UIView new]; spacer.isAccessibilityElement = NO; [row addArrangedSubview:spacer]; }
+        [themeGrid addArrangedSubview:row];
     }
+    [themes addArrangedSubview:self.themeGridContainer]; self.themeGridContainer.hidden = YES;
+    [themes addArrangedSubview:[self label:@"主题图为内置样式示意，实际效果见上方预览。\n切换不会清除自定义素材；有效的自定义素材仍按四个位置分别覆盖内置主题。" size:11 color:UIColor.lightGrayColor]];
     UIStackView *motion = [self card]; [motion addArrangedSubview:[self label:@"动态细节" size:19 color:UIColor.whiteColor]];
     [self addToggle:@"continuous" title:@"持续动态" subtitle:@"开启后持续播放动态效果" to:motion];
     [self addToggle:@"rotate" title:@"拇指旋转" subtitle:@"让圆形拇指随光影转动" to:motion];
@@ -379,6 +422,14 @@ static UIImage *PSThumbnail(NSString *path) {
     [self.speedSlider addTarget:self action:@selector(speedChanged:) forControlEvents:UIControlEventValueChanged];
     [self.speedSlider addTarget:self action:@selector(speedCommitted:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [motion addArrangedSubview:self.speedSlider]; [motion addArrangedSubview:[self label:@"0.6 秒 · 更快                       8.0 秒 · 更舒缓" size:11 color:UIColor.lightGrayColor]];
+    self.thumbScaleLabel = [self label:@"" size:14 color:UIColor.whiteColor]; [motion addArrangedSubview:self.thumbScaleLabel];
+    self.thumbScaleSlider = [UISlider new]; self.thumbScaleSlider.minimumValue = 60; self.thumbScaleSlider.maximumValue = 140; self.thumbScaleSlider.value = 100; self.thumbScaleSlider.continuous = YES; self.thumbScaleSlider.minimumTrackTintColor = PSPurple();
+    self.thumbScaleSlider.accessibilityIdentifier = @"thumbScale"; self.thumbScaleSlider.accessibilityLabel = @"拇指大小"; self.thumbScaleSlider.accessibilityHint = @"60% 至 140%，结束调整时按 5% 步进保存。仅改变视觉拇指大小。";
+    [self.thumbScaleSlider addTarget:self action:@selector(thumbSizeChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.thumbScaleSlider addTarget:self action:@selector(thumbSizeCommitted:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [motion addArrangedSubview:self.thumbScaleSlider];
+    [motion addArrangedSubview:[self label:@"60% · 更小                       140% · 更大\n默认 100%，松手后按 5% 步进保存；拖动时仅实时预览。\nON / OFF 使用相同大小，支持内置主题及自定义 PNG / JPEG / GIF。仅调整视觉拇指，不改变轨道、原生开关尺寸或点击区域；放大后可能被宿主视图裁剪。" size:11 color:UIColor.lightGrayColor]];
+    UIButton *resetThumbScale = [self actionButton:@"恢复拇指原大小" action:@selector(resetThumbSize:)]; resetThumbScale.accessibilityIdentifier = @"resetThumbScale"; resetThumbScale.accessibilityHint = @"将拇指大小恢复为 100% 并保存。"; [motion addArrangedSubview:resetThumbScale];
     UIStackView *assets = [self card]; [assets addArrangedSubview:[self label:@"自定义素材" size:19 color:UIColor.whiteColor]];
     [assets addArrangedSubview:[self label:@"四个位置独立导入 · 图片 / GIF\nGIF 原始字节保留；下方缩略图只显示首帧，上方开关预览使用实际动态素材。" size:12 color:UIColor.lightGrayColor]];
     NSArray *titles = @[@"ON · 拇指",@"OFF · 拇指",@"ON · 轨道",@"OFF · 轨道"];
@@ -396,6 +447,19 @@ static UIImage *PSThumbnail(NSString *path) {
 }
 - (UIButton *)actionButton:(NSString *)title action:(SEL)action {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:title forState:UIControlStateNormal]; button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]; button.tintColor = PSPurple(); button.backgroundColor = [PSPurple() colorWithAlphaComponent:.10]; button.layer.cornerRadius = 10; [button.heightAnchor constraintGreaterThanOrEqualToConstant:40].active = YES; [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; return button;
+}
+- (UIButton *)themeGridButton:(NSString *)key {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom]; button.accessibilityIdentifier = key; button.accessibilityLabel = PSThemeDisplayName(key); button.accessibilityHint = @"应用此内置主题，保留自定义素材和预览开关状态。"; button.layer.cornerRadius = 12; button.layer.borderWidth = 1.5;
+    UIStackView *content = [UIStackView new]; content.axis = UILayoutConstraintAxisVertical; content.spacing = 6; content.translatesAutoresizingMaskIntoConstraints = NO; content.userInteractionEnabled = NO; content.isAccessibilityElement = NO;
+    UIView *artwork = [UIView new]; [artwork.heightAnchor constraintEqualToConstant:44].active = YES;
+    UIImageView *track = [[UIImageView alloc] initWithImage:PSThemeImage(key, YES, NO)]; track.translatesAutoresizingMaskIntoConstraints = NO; track.contentMode = UIViewContentModeScaleToFill; track.isAccessibilityElement = NO;
+    UIImageView *thumb = [[UIImageView alloc] initWithImage:PSThemeImage(key, YES, YES)]; thumb.translatesAutoresizingMaskIntoConstraints = NO; thumb.contentMode = UIViewContentModeScaleAspectFit; thumb.isAccessibilityElement = NO;
+    [artwork addSubview:track]; [artwork addSubview:thumb];
+    [NSLayoutConstraint activateConstraints:@[[track.centerXAnchor constraintEqualToAnchor:artwork.centerXAnchor], [track.centerYAnchor constraintEqualToAnchor:artwork.centerYAnchor], [track.widthAnchor constraintEqualToConstant:59], [track.heightAnchor constraintEqualToConstant:35], [thumb.trailingAnchor constraintEqualToAnchor:track.trailingAnchor constant:-2], [thumb.centerYAnchor constraintEqualToAnchor:track.centerYAnchor], [thumb.widthAnchor constraintEqualToConstant:31], [thumb.heightAnchor constraintEqualToConstant:31]]];
+    UILabel *name = [self label:PSThemeDisplayName(key) size:13 color:UIColor.whiteColor]; name.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; name.adjustsFontForContentSizeCategory = YES; name.lineBreakMode = NSLineBreakByWordWrapping; name.textAlignment = NSTextAlignmentCenter; name.isAccessibilityElement = NO; [name setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [content addArrangedSubview:artwork]; [content addArrangedSubview:name]; [button addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[[content.topAnchor constraintEqualToAnchor:button.topAnchor constant:8], [content.bottomAnchor constraintEqualToAnchor:button.bottomAnchor constant:-8], [content.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:8], [content.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-8]]];
+    [button addTarget:self action:@selector(galleryThemeTapped:) forControlEvents:UIControlEventTouchUpInside]; return button;
 }
 - (void)addToggle:(NSString *)key title:(NSString *)title subtitle:(NSString *)subtitle to:(UIStackView *)parent {
     UIStackView *row = [UIStackView new]; row.axis = UILayoutConstraintAxisHorizontal; row.spacing = 10; row.alignment = UIStackViewAlignmentCenter;
@@ -427,19 +491,30 @@ static UIImage *PSThumbnail(NSString *path) {
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.navigationController.navigationBar.tintColor = PSPurple(); if (self.stack) { self.prefs = PSReadPrefs(); [self refresh]; } }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; self.previewSwitch.previewVisible = YES; }
 - (void)refreshPreview {
-    // Speed scrubbing is local/live; only speedCommitted: writes the setting.
+    // Scrubbing stays in this shared snapshot; only committed values reach disk.
     NSMutableDictionary *preview = [self.prefs mutableCopy];
     if (self.speedSlider) preview[@"speed"] = @(self.speedSlider.value);
+    if (self.thumbScaleSlider) preview[@"thumbScale"] = @(PSThumbScale(@{@"thumbScale":@(self.thumbScaleSlider.value / 100.0)}));
     self.previewSwitch.previewPreferences = preview;
     // Never assign previewSwitch.on here: theme/import refreshes retain its state.
 }
 - (void)refresh {
     for (NSString *key in self.toggles) { id value = self.prefs[key]; self.toggles[key].on = [value isKindOfClass:NSNumber.class] ? [value boolValue] : [PSDefaults()[key] boolValue]; }
-    NSString *theme = [self.prefs[@"theme"] isKindOfClass:NSString.class] ? self.prefs[@"theme"] : @"purple";
-    if (![@[@"purple",@"blue",@"red",@"pink",@"green",@"aurora",@"sunset",@"sakura",@"nebula",@"firefly",@"rainbow",@"coral"] containsObject:theme]) theme = @"purple";
-    for (UIButton *button in self.themeButtons) {
-        BOOL selected = [button.accessibilityIdentifier isEqualToString:theme]; button.layer.borderColor = (selected ? PSPurple() : [UIColor colorWithWhite:1 alpha:.09]).CGColor; button.backgroundColor = selected ? [PSPurple() colorWithAlphaComponent:.17] : [UIColor colorWithWhite:1 alpha:.025]; button.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
+    NSArray<NSString *> *themes = PSThemeNames();
+    NSString *theme = PSSelectedTheme(self.prefs); NSUInteger index = [themes indexOfObject:theme];
+    if (index == NSNotFound) index = 0;
+    NSString *name = PSThemeDisplayName(theme);
+    self.themeTrackView.image = PSThemeImage(theme, YES, NO); self.themeThumbView.image = PSThemeImage(theme, YES, YES);
+    self.themeNameLabel.text = name; self.themeNameLabel.accessibilityValue = name;
+    self.themeIndexLabel.text = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)(index + 1), (unsigned long)themes.count];
+    self.themeIndexLabel.accessibilityValue = [NSString stringWithFormat:@"第 %lu 款，共 %lu 款", (unsigned long)(index + 1), (unsigned long)themes.count];
+    self.themeSelectorButton.accessibilityValue = [NSString stringWithFormat:@"%@，%@", name, self.themeIndexLabel.accessibilityValue];
+    for (NSString *key in self.themeGridButtons) {
+        UIButton *button = self.themeGridButtons[key]; BOOL selected = [key isEqualToString:theme]; button.selected = selected;
+        button.layer.borderColor = (selected ? PSPurple() : [UIColor colorWithWhite:1 alpha:.12]).CGColor; button.backgroundColor = [PSPurple() colorWithAlphaComponent:selected ? .20 : .04];
+        button.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0); button.accessibilityValue = selected ? @"已选中" : @"未选中";
     }
+    self.thumbScaleSlider.value = PSThumbScale(self.prefs) * 100.0; [self updateThumbScaleDisplay];
     id speed = self.prefs[@"speed"]; double value = [speed isKindOfClass:NSNumber.class] ? [speed doubleValue] : 2.4; if (!isfinite(value)) value = 2.4;
     self.speedSlider.value = fmin(8, fmax(.6, value)); [self speedChanged:self.speedSlider];
     for (NSString *key in PSAssetKeys()) {
@@ -461,10 +536,57 @@ static UIImage *PSThumbnail(NSString *path) {
     if (!PSWritePrefs(next)) { [self message:@"偏好保存失败，未应用更改。请检查 /var/mobile/Library/Preferences 的写入权限。"]; self.prefs = PSReadPrefs(); [self refresh]; return NO; }
     self.prefs = next; return YES;
 }
-- (void)themeTapped:(UIButton *)sender { [self saveValue:sender.accessibilityIdentifier key:@"theme"]; [self refresh]; }
+- (void)toggleThemeGallery:(UIButton *)sender {
+    self.themesExpanded = !self.themesExpanded;
+    self.themeGridContainer.hidden = !self.themesExpanded;
+    [self.themeExpansionButton setTitle:self.themesExpanded ? @"收起全部主题" : @"展开全部15款" forState:UIControlStateNormal];
+    self.themeExpansionButton.accessibilityValue = self.themesExpanded ? @"已展开" : @"已收起";
+    // Expansion is view state only: no refresh, plist write, or preview state change.
+}
+- (void)galleryThemeTapped:(UIButton *)sender {
+    NSString *theme = sender.accessibilityIdentifier; if (![PSThemeNames() containsObject:theme]) return;
+    [self saveValue:theme key:@"theme"]; [self refresh];
+    // Do not collapse: selection, previous, and next all preserve expanded state.
+}
+- (void)stepTheme:(NSInteger)direction {
+    NSArray<NSString *> *themes = PSThemeNames(); if (!themes.count) return;
+    // Start from the current saved theme, not a stale gallery/button identifier.
+    NSUInteger index = [themes indexOfObject:PSSelectedTheme(PSReadPrefs())]; if (index == NSNotFound) index = 0;
+    NSUInteger next = direction < 0 ? (index + themes.count - 1) % themes.count : (index + 1) % themes.count;
+    [self saveValue:themes[next] key:@"theme"]; [self refresh];
+}
+- (void)themeTapped:(UIButton *)sender { [self nextThemeTapped:sender]; }
+- (void)previousThemeTapped:(UIButton *)sender { [self stepTheme:-1]; }
+- (void)nextThemeTapped:(UIButton *)sender { [self stepTheme:1]; }
 - (void)toggleChanged:(UISwitch *)sender { [self saveValue:@(sender.isOn) key:sender.accessibilityIdentifier]; [self refreshPreview]; }
 - (void)speedChanged:(UISlider *)sender { self.speedLabel.text = [NSString stringWithFormat:@"动态周期   %.1f 秒", sender.value]; sender.accessibilityLabel = @"动态周期（秒）"; sender.accessibilityValue = [NSString stringWithFormat:@"%.1f",sender.value]; [self refreshPreview]; }
 - (void)speedCommitted:(UISlider *)sender { [self saveValue:@(roundf(sender.value * 10) / 10) key:@"speed"]; [self refreshPreview]; }
+- (void)updateThumbScaleDisplay {
+    NSString *percent = [NSString stringWithFormat:@"%.1f", self.thumbScaleSlider.value];
+    if ([percent hasSuffix:@".0"]) percent = [percent substringToIndex:percent.length - 2];
+    NSString *value = [percent stringByAppendingString:@"%"];
+    self.thumbScaleLabel.text = [@"拇指大小   " stringByAppendingString:value];
+    self.thumbScaleSlider.accessibilityValue = value;
+}
+- (void)thumbSizeChanged:(UISlider *)sender {
+    sender.value = PSThumbScale(@{@"thumbScale":@(sender.value / 100.0)}) * 100.0;
+    [self updateThumbScaleDisplay];
+    // Touch scrubbing is preview-only. VoiceOver and explicit non-tracking
+    // ValueChanged events have no touch-up event, so commit those immediately.
+    if (!sender.isTracking) { [self thumbSizeCommitted:sender]; return; }
+    [self refreshPreview];
+}
+- (void)thumbSizeCommitted:(UISlider *)sender {
+    CGFloat percent = round(PSThumbScale(@{@"thumbScale":@(sender.value / 100.0)}) * 20.0) * 5.0;
+    sender.value = percent; [self updateThumbScaleDisplay];
+    [self saveValue:@(percent / 100.0) key:@"thumbScale"];
+    [self refreshPreview];
+}
+- (void)resetThumbSize:(UIButton *)sender {
+    self.thumbScaleSlider.value = 100; [self updateThumbScaleDisplay];
+    [self saveValue:@1.0 key:@"thumbScale"];
+    [self refreshPreview];
+}
 - (void)clearTapped:(UIButton *)sender {
     NSString *key = sender.accessibilityIdentifier; self.tokens[key] = NSUUID.UUID.UUIDString;
     id old = PSReadPrefs()[key]; if ([self saveValue:nil key:key]) PSDeleteAsset(old); [self refresh];

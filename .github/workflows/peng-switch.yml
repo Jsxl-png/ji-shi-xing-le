@@ -44,6 +44,13 @@ jobs:
           python3 verify_source.py
           gmake clean package FINALPACKAGE=1 SDKVERSION=16.5
           DEB=$(ls packages/*.deb | head -1)
+          # Do not ship the hosted macOS runner's uid/gid in rootless payloads.
+          # Keep the real compiled binaries, but explicitly record root:wheel ownership.
+          PKGROOT="$RUNNER_TEMP/PengSwitch-package-root"
+          dpkg-deb --contents "$DEB"
+          dpkg-deb --raw-extract "$DEB" "$PKGROOT"
+          chmod 0644 "$PKGROOT/var/jb/Library/libSandy/PengSwitch_ReadOnly.plist"
+          dpkg-deb --root-owner-group --build "$PKGROOT" "$DEB"
           dpkg-deb --info "$DEB"
           python3 verify_deb.py "$DEB"
           (cd packages && shasum -a 256 *.deb > SHA256SUMS)

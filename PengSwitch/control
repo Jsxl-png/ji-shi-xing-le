@@ -1,9 +1,9 @@
 Package: com.penggg.dynamicswitch
 Name: 鹏的动态开关
-Version: 0.1.1
+Version: 0.2.0
 Architecture: iphoneos-arm64
-Description: Original animated switch themes with GIF and image customization for iOS 16.
+Description: Global standard UISwitch themes with smooth transitions and live preview. Requires compatible rootless jailbreak injection.
 Maintainer: 鹏gg
 Author: 鹏gg
 Section: Tweaks
-Depends: firmware (>= 16.0), mobilesubstrate, preferenceloader
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader, com.opa334.libsandy (>= 1.1.6-4)

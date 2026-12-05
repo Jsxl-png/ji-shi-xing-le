@@ -11,9 +11,12 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.0'
-assert info['CFBundleVersion'] == '3'
+assert info['CFBundleShortVersionString'] == '0.2.1'
+assert info['CFBundleVersion'] == '4'
 assert info['MinimumOSVersion'] == '15.0'
+assert info['CFBundleIconFile'] == 'icon.png'
+assert entry['icon'] == '/var/jb/Library/PreferenceBundles/PengSwitchPrefs.bundle/icon.png'
+assert (root/'prefs/generate_icon.py').is_file(), 'Original Settings icon source generator'
 items = plist('prefs/Root.plist')['items']
 assert not any(x.get('cell') == 'PSLinkCell' for x in items), 'No secondary menu'
 prefs = (root / 'prefs/PSPrefs.m').read_text()
@@ -49,6 +52,8 @@ assert 'if (!supported)' in inspector
 resources = (root / 'prefs/Makefile').read_text()
 assert 'PengSwitchPrefs_RESOURCE_FILES = Info.plist' in resources
 assert 'Root.plist' not in resources
+for icon in ['icon.png','icon@2x.png','icon@3x.png']:
+    assert 'generated/'+icon in resources, ('Settings icon resource',icon)
 runtime = (root / 'Tweak.xm').read_text()
 assert 'PSBool(PSPrefs,@"enabled",NO)' in runtime
 assert '@interface PSDecoration : NSObject' in runtime
@@ -72,8 +77,9 @@ assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.0' in control and 'Architecture: iphoneos-arm64' in control
+assert 'Version: 0.2.1' in control and 'Architecture: iphoneos-arm64' in control
 assert 'Author: 鹏gg' in control
+assert any(x.startswith('Description: 可自定义全局开关的动态效果，支持15款内置主题、图片/GIF和拇指大小调节。') for x in control), 'Chinese package description'
 filt = plist('PengSwitch.plist')
 assert filt['Filter']['Bundles'] == ['com.apple.UIKit']
 for name in ['Makefile', 'prefs/Makefile']:
@@ -104,4 +110,6 @@ for marker in ['!tapi-tbd', 'tbd-version: 4', 'arm64-ios', 'arm64e-ios',
                '@rpath/libsandy.dylib', '_libSandy_applyProfile', '_libSandy_works']:
     assert marker in interface, marker
 assert 'macos' not in interface and 'simulator' not in interface
-print('PASS: 0.2.0 direct all-settings page, isolated preview, global app filter, read-only sandbox profile, async configuration, native events, smooth CALayer renderer, iOS15 dual-architecture targets. Device interaction NOT tested.')
+from verify_features021 import verify as verify_features021
+verify_features021(root)
+print('PASS: 0.2.1 direct all-settings page, isolated preview, global app filter, read-only sandbox profile, async configuration, native events, smooth CALayer renderer, iOS15 dual-architecture targets. Device interaction NOT tested.')

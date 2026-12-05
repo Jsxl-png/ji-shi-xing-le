@@ -251,13 +251,13 @@ static UIImage *PSThumbnail(NSString *path) {
 - (void)setOn:(BOOL)on { [super setOn:on]; [self queuePreviewRefreshAnimated:NO]; }
 - (void)setOn:(BOOL)on animated:(BOOL)animated { [super setOn:on animated:animated]; [self queuePreviewRefreshAnimated:animated]; }
 - (void)setEnabled:(BOOL)enabled { [super setEnabled:enabled]; [self queuePreviewRefreshAnimated:NO]; }
-- (BOOL)beginTracking:(UITouch *)touch withEvent:(UIEvent *)event {
-    BOOL tracking = [super beginTracking:touch withEvent:event];
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL tracking = [super beginTrackingWithTouch:touch withEvent:event];
     if (tracking) self.previewRenderer.root.hidden = YES;
     return tracking;
 }
-- (void)endTracking:(UITouch *)touch withEvent:(UIEvent *)event {
-    [super endTracking:touch withEvent:event];
+- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    [super endTrackingWithTouch:touch withEvent:event];
     [self queuePreviewRefreshAnimated:YES];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {

@@ -52,7 +52,8 @@
         _track.cornerRadius=15.5; _track.masksToBounds=YES;
         _thumb=[CALayer layer]; _thumb.bounds=CGRectMake(0,0,27,27);
         _thumb.position=CGPointMake(15.5,15.5);
-        _spin=[CALayer layer]; _spin.frame=_thumb.bounds;
+        _spin=[CALayer layer]; _spin.bounds=_thumb.bounds;
+        _spin.position=CGPointMake(13.5,13.5);
         _spin.cornerRadius=13.5; _spin.masksToBounds=YES;
         [_root addSublayer:_track]; [_root addSublayer:_thumb];
         [_thumb addSublayer:_spin];
@@ -224,6 +225,16 @@
     self.root.transform=CATransform3DMakeScale(scale,scale,1);
     self.root.position=CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds));
     self.root.opacity=enabled ? 1 : .45;
+    // Decoration only: native centers/track stay fixed, even while spin rotates.
+    CGFloat thumbSide=27.0*PSThumbScale(prefs);
+    CGRect thumbBounds=CGRectMake(0,0,thumbSide,thumbSide);
+    CGPoint thumbCenter=CGPointMake(thumbSide/2.0,thumbSide/2.0);
+    self.thumb.bounds=thumbBounds;
+    self.spin.bounds=thumbBounds; self.spin.position=thumbCenter;
+    self.spin.cornerRadius=thumbSide/2.0;
+    for (CALayer *layer in self.thumbs) {
+        layer.bounds=thumbBounds; layer.position=thumbCenter;
+    }
     [self loadState:on];
 
     if (canAnimate) {

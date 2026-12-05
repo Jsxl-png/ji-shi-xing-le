@@ -11,42 +11,82 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.1.1'
-assert info['CFBundleVersion'] == '2'
+assert info['CFBundleShortVersionString'] == '0.2.0'
+assert info['CFBundleVersion'] == '3'
+assert info['MinimumOSVersion'] == '15.0'
 items = plist('prefs/Root.plist')['items']
-master = next(x for x in items if x.get('id') == 'PengSwitchEnabled')
-assert master['default'] is False and master['cell'] == 'PSSwitchCell'
-assert master['defaults'] == 'com.penggg.dynamicswitch' and master['key'] == 'enabled'
-assert master['PostNotification'] == 'com.penggg.dynamicswitch/changed'
-assert any(x.get('cell') == 'PSLinkCell' and x.get('detail') == 'PSCardController' for x in items)
+assert not any(x.get('cell') == 'PSLinkCell' for x in items), 'No secondary menu'
 prefs = (root / 'prefs/PSPrefs.m').read_text()
-assert '@interface PSPrefsController : PSListController' in prefs
-assert '@interface PSCardController : PSViewController' in prefs
-principal = prefs.split('@implementation PSPrefsController', 1)[1].split('@end', 1)[0]
-assert 'self.view =' not in principal and 'loadView' not in principal
-assert 'loadSpecifiersFromPlistName:@"Root"' in principal
-assert 'PSWritePrefs(next)' in principal and 'PSReadPrefs()' in principal
+assert '@interface PSPrefsController : PSViewController' in prefs
+assert '@interface PSPreviewSwitch : UISwitch' in prefs
+assert 'PSCardController' not in prefs
+assert 'loadSpecifiersFromPlistName:' not in prefs
+assert '#define PS_RENDERER_CLASS PSPreviewRenderer' in prefs
+assert '#import "../PSRenderer.h"' in prefs
+assert 'previewPreferences' in prefs and 'previewStateDidChange' in prefs
+assert '@"开关预览"' in prefs and 'previewSwitch' in prefs
+preview = prefs.split('@implementation PSPreviewSwitch', 1)[1].split('@end', 1)[0]
+assert 'PSWritePrefs(' not in preview, 'Preview must not persist master enabled state'
+assert 'dispatch_async(dispatch_get_main_queue()' in preview
+assert '[NSNotificationCenter.defaultCenter removeObserver:self]' in preview
+assert 'applyPreferences:' in preview and 'on:strongSelf.isOn' in preview
+assert 'PSWritePrefs(next)' in prefs and 'PSReadPrefs()' in prefs
 assert '@"enabled":@NO' in prefs
 inspector = prefs.split('static BOOL PSInspectImage(', 1)[1].split('// Preview deliberately', 1)[0]
 for fmt in ['public.png', 'public.jpeg', 'com.compuserve.gif']:
     assert fmt in inspector
 assert 'if (!supported)' in inspector
 resources = (root / 'prefs/Makefile').read_text()
-assert 'PengSwitchPrefs_RESOURCE_FILES = Info.plist Root.plist' in resources
+assert 'PengSwitchPrefs_RESOURCE_FILES = Info.plist' in resources
+assert 'Root.plist' not in resources
 runtime = (root / 'Tweak.xm').read_text()
 assert 'PSBool(PSPrefs,@"enabled",NO)' in runtime
 assert '@interface PSDecoration : NSObject' in runtime
 assert 'forControlEvents:UIControlEventValueChanged' in runtime
 assert 'nativeValueChanged:' in runtime and 'scheduleRefresh' in runtime
-assert 'strongSelf.owner' in runtime and 'PSUpdate(owner)' in runtime
+assert 'PSUpdate(owner,YES)' in runtime
+assert 'decoration.owner' in runtime
+assert 'PSPreviewSwitch' in runtime and 'PSIsPreview' in runtime
+assert '%group PSAppSwitch' in runtime and '%init(PSAppSwitch)' in runtime
+assert 'bundlePath.pathExtension.lowercaseString' in runtime
 assert 'dispatch_async(dispatch_get_main_queue()' in runtime
 for marker in ['addSubview:', 'insertSubview:', 'bringSubviewToFront:', 'sendActionsForControlEvents:', 'hitTest:', 'userInteractionEnabled=', 'control.on=', 'setOn:!']:
     assert marker not in runtime, marker
-assert 'PengSwitch.Decoration' in runtime and 'setDisableActions:YES' in runtime
+renderer = (root / 'PSRenderer.h').read_text()
+assert 'PengSwitch.Decoration' in renderer and 'setDisableActions:YES' in renderer
+assert 'presentationLayer' in renderer and 'ps.position' in renderer and 'ps.fade' in renderer
+assert 'kCAMediaTimingFunctionEaseInEaseOut' in renderer
+assert 'UIAccessibilityIsReduceMotionEnabled()' in renderer
+assert 'applyPreferences:' in renderer and 'transitionSerial' in renderer
+assert 'invalidateImages' in renderer
+assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.1.1' in control and 'Architecture: iphoneos-arm64' in control
+assert 'Version: 0.2.0' in control and 'Architecture: iphoneos-arm64' in control
 assert 'Author: 鹏gg' in control
 filt = plist('PengSwitch.plist')
-assert sorted(filt['Filter']['Bundles']) == ['com.apple.Preferences', 'com.apple.springboard']
-print('PASS: 0.1.1 source contracts, opt-in default, controller chain, resources, native event path, CALayer-only decoration. Device interaction NOT tested.')
+assert filt['Filter']['Bundles'] == ['com.apple.UIKit']
+for name in ['Makefile', 'prefs/Makefile']:
+    makefile = (root / name).read_text()
+    for marker in ['iphone:clang:16.5:15.0', 'ARCHS = arm64 arm64e', 'sandy']:
+        assert marker in makefile, (name, marker)
+assert 'firmware (>= 15.0)' in '\n'.join(control)
+assert 'com.opa334.libsandy (>= 1.1.6-4)' in '\n'.join(control)
+profile = plist('layout/Library/libSandy/PengSwitch_ReadOnly.plist')
+assert profile['AllowedProcesses'] == ['*']
+assert len(profile['Extensions']) == 2
+assert {x['path'] for x in profile['Extensions']} == {
+    '/var/mobile/Library/Preferences/com.penggg.dynamicswitch.plist',
+    '/var/mobile/Library/Application Support/PengSwitch'}
+assert all(x['type'] == 'file' and x['extension_class'] == 'com.apple.app-sandbox.read' for x in profile['Extensions'])
+access = (root / 'PSGlobalAccess.h').read_text()
+assert 'if (NSThread.isMainThread) return;' in access
+assert 'libSandy_applyProfile("PengSwitch_ReadOnly")' in access
+assert 'O_NOFOLLOW' in access and 'O_RDONLY' in access
+for marker in ['dispatch_async(PSLoadQueue', 'PSOpenGlobalReadOnly(PSPreferencesPath,NO)',
+               'PSOpenGlobalReadOnly(PSResourceDirectory,YES)', 'PSLoadAgain',
+               '[decoration.renderer invalidateImages]', 'PSPrefs=snapshot']:
+    assert marker in runtime, marker
+ctor = runtime.split('%ctor', 1)[1]
+assert 'PSReadPreferences(' not in ctor and 'PSResolvedImage(' not in ctor
+print('PASS: 0.2.0 direct all-settings page, isolated preview, global app filter, read-only sandbox profile, async configuration, native events, smooth CALayer renderer, iOS15 dual-architecture targets. Device interaction NOT tested.')

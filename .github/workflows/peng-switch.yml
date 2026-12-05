@@ -1,5 +1,5 @@
 name: Build Peng Dynamic Switch Rootless
-# 0.1.1: native valueChanged sync, CALayer-only decoration, standard opt-in Settings entry.
+# 0.2.0: global UIKit app switches, smooth state transitions, shared live preview, iOS 15 minimum.
 
 on:
   push:
@@ -27,6 +27,14 @@ jobs:
           git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
           git clone --depth=1 https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
           cp -R "$RUNNER_TEMP/theos-sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+      - name: Install pinned libSandy development library
+        run: |
+          git clone https://github.com/opa334/libSandy.git "$RUNNER_TEMP/libSandy"
+          git -C "$RUNNER_TEMP/libSandy" checkout --detach 9c77311172485e92bf0c439391be5a9565c877e4
+          gmake -C "$RUNNER_TEMP/libSandy" FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ONLY_LIBRARY=1 ARCHS="arm64 arm64e" SDKVERSION=16.5
+          mkdir -p "$THEOS/lib/iphone/rootless" "$THEOS/include"
+          cp "$RUNNER_TEMP/libSandy/.theos/obj/libsandy.dylib" "$THEOS/lib/iphone/rootless/"
+          cp "$RUNNER_TEMP/libSandy/libSandy.h" "$THEOS/include/"
       - name: Compile and verify rootless package
         working-directory: PengSwitch
         run: |
@@ -48,4 +56,4 @@ jobs:
         run: |
           TAG="peng-switch-build-${GITHUB_RUN_NUMBER}"
           DEB=$(printf '%s\n' PengSwitch/packages/*.deb)
-          gh release create "$TAG" "$DEB" PengSwitch/packages/SHA256SUMS --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.1.1 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。0.1.1 修复：PreferenceLoader 控制器入口、标准设置首页与卡片子页，默认关闭，原生 valueChanged 状态同步，纯 CALayer 装饰不再调整开关 UIView 层级。保留12主题、旋转速度及四路图片/GIF。仅设置和SpringBoard标准UISwitch，不注入所有App。GitHub Actions真实编译并检查源码、rootless布局、arm64+arm64e、设置资源及事件符号；这些检查不等于真机交互通过。尚未iOS16.3真机验证，实验版，可能与其他美化插件冲突。升级后注销并完全结束设置再打开；无已保存总开关时需手动启用。"
+          gh release create "$TAG" "$DEB" PengSwitch/packages/SHA256SUMS --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.0 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。新增全局标准UISwitch、开关平滑过渡与可点击实时预览，进入插件直接设置全部，无二级菜单。保留12主题、旋转速度及四路PNG/JPEG/GIF。最低部署iOS15.0，arm64+arm64e；iPhone13至15系列与iOS15至17为代码兼容目标，不代表所有组合有可用越狱或已实测。需要相容rootless越狱与注入环境；自绘/网页/控制中心按钮不保证覆盖。GitHub Actions真实编译及静态检查不等于真机交互通过。安装后注销，结束并重开设置及其他App；全新配置默认关闭。"

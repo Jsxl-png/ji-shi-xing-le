@@ -75,8 +75,8 @@ with tempfile.TemporaryDirectory() as d:
  with tarfile.open(fileobj=io.BytesIO(subprocess.check_output(['dpkg-deb','--fsys-tarfile',str(p)]))) as archive:
   assert not any(m.name.endswith(('.tbd','/libsandy.dylib')) for m in archive.getmembers()),'Never bundle dependency interface or replacement runtime'
   member=next(m for m in archive.getmembers() if m.name.lstrip('./')==profile_rel)
-  assert member.isfile() and (member.uid,member.gid)==(0,0),'libSandy requires root:wheel profile'
-  assert member.mode&0o777==0o644,'Profile must be read-only for non-root users'
+  assert member.isfile() and (member.uid,member.gid)==(0,0),('libSandy requires root:wheel profile',member.type,member.uid,member.gid)
+  assert member.mode&0o777==0o644,('Profile must be read-only for non-root users',oct(member.mode))
  control=subprocess.check_output(['dpkg-deb','-f',str(p)]).decode()
  assert 'Package: com.penggg.dynamicswitch' in control
  assert subprocess.check_output(['dpkg-deb','-f',str(p),'Version'],text=True).strip()=='0.2.0'

@@ -1,5 +1,5 @@
 name: Build Peng Dynamic Switch Rootless
-# Rebuild: custom card preferences use PSViewController rather than UITableView-based PSListController.
+# 0.1.1: native valueChanged sync, CALayer-only decoration, standard opt-in Settings entry.
 
 on:
   push:
@@ -30,6 +30,7 @@ jobs:
       - name: Compile and verify rootless package
         working-directory: PengSwitch
         run: |
+          python3 verify_source.py
           gmake clean package FINALPACKAGE=1 SDKVERSION=16.5
           DEB=$(ls packages/*.deb | head -1)
           dpkg-deb --info "$DEB"
@@ -47,4 +48,4 @@ jobs:
         run: |
           TAG="peng-switch-build-${GITHUB_RUN_NUMBER}"
           DEB=$(printf '%s\n' PengSwitch/packages/*.deb)
-          gh release create "$TAG" "$DEB" PengSwitch/packages/SHA256SUMS --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.1.0 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。iOS 16 Dopamine Rootless，原创多色动态开关、旋转速度、四路图片/GIF、独立设置入口。仅设置和SpringBoard标准UISwitch，不注入所有App。GitHub Actions真实编译并验证rootless布局、arm64+arm64e和设置入口。未iOS16.3真机验证，实验版，可能与其他美化插件冲突；内置图案为原创绘制，不含参考插件素材。"
+          gh release create "$TAG" "$DEB" PengSwitch/packages/SHA256SUMS --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.1.1 · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。0.1.1 修复：PreferenceLoader 控制器入口、标准设置首页与卡片子页，默认关闭，原生 valueChanged 状态同步，纯 CALayer 装饰不再调整开关 UIView 层级。保留12主题、旋转速度及四路图片/GIF。仅设置和SpringBoard标准UISwitch，不注入所有App。GitHub Actions真实编译并检查源码、rootless布局、arm64+arm64e、设置资源及事件符号；这些检查不等于真机交互通过。尚未iOS16.3真机验证，实验版，可能与其他美化插件冲突。升级后注销并完全结束设置再打开；无已保存总开关时需手动启用。"

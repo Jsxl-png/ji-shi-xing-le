@@ -1,6 +1,14 @@
 ARCHS = arm64 arm64e
 TARGET = iphone:clang:16.5:15.0
-THEOS_PACKAGE_SCHEME = rootless
+# Inherit the parent's scheme, also defaulting safely when built directly.
+THEOS_PACKAGE_SCHEME ?= rootless
+ifneq ($(words $(THEOS_PACKAGE_SCHEME)),1)
+$(error THEOS_PACKAGE_SCHEME must be exactly rootless or roothide)
+endif
+ifeq ($(filter rootless roothide,$(THEOS_PACKAGE_SCHEME)),)
+$(error THEOS_PACKAGE_SCHEME must be exactly rootless or roothide)
+endif
+export THEOS_PACKAGE_SCHEME
 include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME = PengSwitchPrefs
 PengSwitchPrefs_FILES = PSPrefs.m

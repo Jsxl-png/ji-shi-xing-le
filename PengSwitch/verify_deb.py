@@ -20,14 +20,21 @@ with tempfile.TemporaryDirectory() as d:
    off,size=struct.unpack('>II',b[entry+8:entry+16]) if stride==20 else struct.unpack('>QQ',b[entry+8:entry+24])
    thin=b[off:off+size]
    assert len(thin)==size and struct.unpack('<I',thin[:4])[0]==0xfeedfacf,'Expected 64-bit little-endian Mach-O'
-   ncmds=struct.unpack('<I',thin[16:20])[0];pos=32;minos=None
+   ncmds=struct.unpack('<I',thin[16:20])[0];pos=32;minos=None;dependencies=[];rpaths=[]
    for _ in range(ncmds):
     cmd,cmdsize=struct.unpack('<II',thin[pos:pos+8]);assert cmdsize>=8 and pos+cmdsize<=len(thin)
     if cmd==0x32:
      platform,minos=struct.unpack('<II',thin[pos+8:pos+16]);assert platform==2,'Not iPhoneOS'
     elif cmd==0x25:minos=struct.unpack('<I',thin[pos+8:pos+12])[0]
+    if cmd in (0xc,0x8000001c):
+     start=struct.unpack('<I',thin[pos+8:pos+12])[0]
+     assert 8<=start<cmdsize
+     value=thin[pos+start:pos+cmdsize].split(b'\0',1)[0].decode()
+     (dependencies if cmd==0xc else rpaths).append(value)
     pos+=cmdsize
    assert minos==15<<16,f'Expected iOS15.0 deployment target, got {minos}: {f}'
+   assert '@rpath/libsandy.dylib' in dependencies,(f,dependencies)
+   assert '/var/jb/usr/lib' in rpaths,(f,rpaths)
   return b
  tweak=jb/'Library/MobileSubstrate/DynamicLibraries/PengSwitch.dylib';tb=fatcheck(tweak)
  bundle=jb/'Library/PreferenceBundles/PengSwitchPrefs.bundle'
@@ -66,6 +73,7 @@ with tempfile.TemporaryDirectory() as d:
  assert {x['path'] for x in extensions}=={'/var/mobile/Library/Preferences/com.penggg.dynamicswitch.plist','/var/mobile/Library/Application Support/PengSwitch'}
  assert all(x['type']=='file' and x['extension_class']=='com.apple.app-sandbox.read' for x in extensions)
  with tarfile.open(fileobj=io.BytesIO(subprocess.check_output(['dpkg-deb','--fsys-tarfile',str(p)]))) as archive:
+  assert not any(m.name.endswith(('.tbd','/libsandy.dylib')) for m in archive.getmembers()),'Never bundle dependency interface or replacement runtime'
   member=next(m for m in archive.getmembers() if m.name.lstrip('./')==profile_rel)
   assert member.isfile() and (member.uid,member.gid)==(0,0),'libSandy requires root:wheel profile'
   assert member.mode&0o777==0o644,'Profile must be read-only for non-root users'

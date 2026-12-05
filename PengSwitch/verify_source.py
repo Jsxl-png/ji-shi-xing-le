@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Source contract regression checks; NOT a substitute for real-device tests."""
-import pathlib, plistlib, re
+import argparse, pathlib, plistlib, re
+from verify_features022 import (SCHEMES, SOURCE_ICON, REAL_USER_PATHS, variant_contract,
+                                verify_entry, verify_profile, verify as verify_features022)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--scheme', choices=SCHEMES, default='rootless')
+args = parser.parse_args()
+scheme = args.scheme
+contract = variant_contract(scheme)
 root = pathlib.Path(__file__).resolve().parent
 
 def plist(name):
@@ -11,11 +18,11 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.1'
-assert info['CFBundleVersion'] == '4'
+assert info['CFBundleShortVersionString'] == '0.2.2'
+assert info['CFBundleVersion'] == '5'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
-assert entry['icon'] == '/var/jb/Library/PreferenceBundles/PengSwitchPrefs.bundle/icon.png'
+verify_entry(entry, scheme)
 assert (root/'prefs/generate_icon.py').is_file(), 'Original Settings icon source generator'
 items = plist('prefs/Root.plist')['items']
 assert not any(x.get('cell') == 'PSLinkCell' for x in items), 'No secondary menu'
@@ -77,24 +84,24 @@ assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.1' in control and 'Architecture: iphoneos-arm64' in control
+assert 'Version: 0.2.2' in control and ('Architecture: ' + contract['architecture']) in control
+assert len([x for x in control if x.startswith('Architecture:')]) == 1, 'One native scheme-specific package architecture'
 assert 'Author: 鹏gg' in control
-assert any(x.startswith('Description: 可自定义全局开关的动态效果，支持15款内置主题、图片/GIF和拇指大小调节。') for x in control), 'Chinese package description'
+assert any(x.startswith('Description: 可自定义全局开关的动态效果，支持19款内置主题、图片/GIF和ON/OFF独立拇指大小调节。') for x in control), 'Chinese package description'
 filt = plist('PengSwitch.plist')
 assert filt['Filter']['Bundles'] == ['com.apple.UIKit']
 for name in ['Makefile', 'prefs/Makefile']:
     makefile = (root / name).read_text()
-    for marker in ['iphone:clang:16.5:15.0', 'ARCHS = arm64 arm64e', 'sandy']:
+    for marker in ['iphone:clang:16.5:15.0', 'ARCHS = arm64 arm64e', 'sandy',
+                   'THEOS_PACKAGE_SCHEME ?= rootless', 'export THEOS_PACKAGE_SCHEME',
+                   '$(words $(THEOS_PACKAGE_SCHEME))', '$(filter rootless roothide,$(THEOS_PACKAGE_SCHEME))',
+                   '$(error THEOS_PACKAGE_SCHEME must be exactly rootless or roothide)']:
         assert marker in makefile, (name, marker)
+    assert not re.search(r'^\s*THEOS_PACKAGE_SCHEME\s*:?=\s*\S', makefile, re.M), (name, 'Do not override inherited scheme')
 assert 'firmware (>= 15.0)' in '\n'.join(control)
 assert 'com.opa334.libsandy (>= 1.1.6-4)' in '\n'.join(control)
 profile = plist('layout/Library/libSandy/PengSwitch_ReadOnly.plist')
-assert profile['AllowedProcesses'] == ['*']
-assert len(profile['Extensions']) == 2
-assert {x['path'] for x in profile['Extensions']} == {
-    '/var/mobile/Library/Preferences/com.penggg.dynamicswitch.plist',
-    '/var/mobile/Library/Application Support/PengSwitch'}
-assert all(x['type'] == 'file' and x['extension_class'] == 'com.apple.app-sandbox.read' for x in profile['Extensions'])
+verify_profile(profile, scheme)
 access = (root / 'PSGlobalAccess.h').read_text()
 assert 'if (NSThread.isMainThread) return;' in access
 assert 'libSandy_applyProfile("PengSwitch_ReadOnly")' in access
@@ -105,11 +112,21 @@ for marker in ['dispatch_async(PSLoadQueue', 'PSOpenGlobalReadOnly(PSPreferences
     assert marker in runtime, marker
 ctor = runtime.split('%ctor', 1)[1]
 assert 'PSReadPreferences(' not in ctor and 'PSResolvedImage(' not in ctor
-interface = (root / 'build-support/libsandy.tbd').read_text()
-for marker in ['!tapi-tbd', 'tbd-version: 4', 'arm64-ios', 'arm64e-ios',
-               '@rpath/libsandy.dylib', '_libSandy_applyProfile', '_libSandy_works']:
-    assert marker in interface, marker
-assert 'macos' not in interface and 'simulator' not in interface
-from verify_features021 import verify as verify_features021
-verify_features021(root)
-print('PASS: 0.2.1 direct all-settings page, isolated preview, global app filter, read-only sandbox profile, async configuration, native events, smooth CALayer renderer, iOS15 dual-architecture targets. Device interaction NOT tested.')
+for source in (access, prefs):
+    for path in REAL_USER_PATHS:
+        assert '@"' + path + '"' in source, 'Runtime/prefs keep real user-data paths under both schemes'
+    assert '/rootfs/var/mobile/' not in source, 'Rootfs encoding belongs ONLY to libSandy profile'
+for variant, filename in [('rootless', 'libsandy.tbd'), ('roothide', 'libsandy-roothide.tbd')]:
+    interface = (root / 'build-support' / filename).read_text()
+    version = '0.0'
+    expected = ('--- !tapi-tbd\ntbd-version: 4\n'
+                'targets: [ arm64-ios, arm64e-ios ]\n'
+                f"install-name: '{variant_contract(variant)['sandy_load']}'\n"
+                f'current-version: {version}\ncompatibility-version: {version}\nexports:\n'
+                '  - targets: [ arm64-ios, arm64e-ios ]\n'
+                '    symbols: [ _libSandy_applyProfile, _libSandy_works ]\n...\n')
+    assert interface == expected, ('Exact scheme-specific link-only interface', filename)
+icons = [x for x in control if x.startswith('Icon:')]
+assert icons == ([] if scheme == 'roothide' else ['Icon: ' + SOURCE_ICON]), 'Source Icon: rootless file fallback, RootHide absent'
+verify_features022(root)
+print(f'PASS: 0.2.2 {scheme} prepared source, native dual-architecture target iOS15/SDK16.5, exact profile/interface/entry contracts; static only, no UIKit/device or native-build claim.')

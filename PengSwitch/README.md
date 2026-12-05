@@ -1,6 +1,6 @@
-# 鹏的动态开关 0.1.1
+# 鹏的动态开关 0.2.0
 
-作者：鹏gg。面向 iOS 16 / Dopamine Rootless 的原创动态 UISwitch 外观插件。
+作者：鹏gg。面向兼容 rootless 插件注入环境的原创动态 UISwitch 外观插件；最低编译部署目标 iOS 15.0，arm64 / arm64e。iPhone 13～15 系列与 iOS 15～17 是代码兼容目标，不代表所有组合都存在可用越狱或已经真机验证，详见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
 ## 功能
 - 独立设置入口「鹏的动态开关」，紫黑卡片面板。
@@ -9,10 +9,19 @@
 - 图片/GIF使用系统照片选择器，素材只保存在设备，不上传照片。
 
 ## 适用范围
-为降低冲突，首版仅注入「设置」及 SpringBoard 的标准 UISwitch。不是控制中心按钮主题，也不注入所有第三方 App。自定义控件、非标准尺寸开关可能保留系统样式。
+全局 UIKit 框架过滤，在主应用 `.app` 进程安装标准 UISwitch hooks，不再仅限设置和 SpringBoard。实际覆盖依赖 App 允许注入、沙盒读取及控件实现；扩展和无关 daemon 不安装 hooks。App 自绘控件、网页开关、非标准尺寸开关和控制中心按钮可能保留原样，不保证覆盖所有 SwiftUI 自定义样式。
+
+## 0.2.0 新增
+- 进入插件即显示全部设置和实时预览，不需要二级菜单。
+- PreferenceLoader 入口保留 `isController=true`，直接加载自定义 `PSViewController`，不替换系统列表控制器的 table view。
+- 扩展到允许注入的 App 的标准 UISwitch。
+- 拇指位置平滑移动，轨道/拇指内容淡变；连续快速切换从当前呈现状态衔接，不更改原生 on 值。
+- 设置面板加入可点击的「开关预览」，使用与实际开关相同的渲染器，支持当前主题、速度及四路素材；预览不改变总开关。
+- 主插件和设置组件最低部署目标统一为 iOS 15.0，不用机型硬编码限制。arm64+arm64e 双架构仍需相容的越狱/注入环境。
+- 减少动态效果、退后台和离窗时停止自有动画。
 
 ## 0.1.1 修复
-- PreferenceLoader 入口补全 `isController=true`，一级页使用标准 `PSListController + Root.plist`，再进入原卡片面板。
+- 0.1.1 曾将入口改为 `PSListController + Root.plist` 再进卡片页；0.2.0 按新需求改为直接显示全功能卡片页，保留 `isController=true`，不再使用二级菜单。
 - 外观改用自有 CALayer，不再插入或重排原生 UISwitch 的 UIView 子视图。
 - 监听原生 `UIControlEventValueChanged`，合并到下一轮主队列重新读取实际状态；保留程序化 setter 刷新，不翻转系统值或补发事件。
 - 未保存总开关时默认关闭；已有明确保存的配置保留。默认值变化不强制覆盖已保存的 YES。
@@ -21,11 +30,16 @@
 这些是针对已报告问题的源码修正，仍需 iOS 16.3 真机验证入口可见及点击/拖动行为，不能仅凭编译与包检查保证完全修复。
 
 ## 安装与测试
-使用 Sileo 安装 Release 中的 iphoneos-arm64.deb，然后注销一次。完全结束「设置」再打开，在系统设置中进入「鹏的动态开关」，手动开启总开关；主题和素材在「主题与素材面板」中。依赖 Dopamine 对应的 rootless PreferenceLoader，不要安装 roothide 专用版本。建议先停用其他开关美化。
+使用 Sileo 安装 Release 中的 iphoneos-arm64.deb，然后注销一次。完全结束「设置」再打开，在系统设置中进入「鹏的动态开关」，手动开启总开关；主题、素材与可点击预览位于卡片面板。依赖与当前 rootless 越狱相匹配的 PreferenceLoader，不要混装 roothide 专用版本。建议先停用其他开关美化。已运行的其他 App 需结束后重开才会首次加载新版本；后续偏好变化会请求刷新，读取失败不伪装成功。
 
 先测试默认关闭时系统开关、再启用并测试点击和拖动，最后测试素材导入。装饰仅显示实际 on 状态，宿主拒绝操作时不可由插件强行改值。若仍冲突，关闭插件或在安全模式卸载。
 
 编译成功不等于真机兼容性测试通过；这是未经 iOS 16.3 实机验证的实验版。不保证与其他开关美化同时使用。内置素材为程序绘制，不包含参考插件的原始资源。
 
+## 全局读取与权限
+第三方 App 的沙盒不一定能直接读取 `/var/mobile` 下的配置和素材，因此使用固定版本以上的 `com.opa334.libsandy`（>= 1.1.6-4）及 `PengSwitch_ReadOnly` profile。只申请本插件配置文件、素材目录两处只读文件权限，不开放整个用户目录，不申请写权限。没有配置读取权限时保留原生开关，素材读取失败时回退。
+
+`AllowedProcesses=*` 是任意 App 申请这两处只读授权的资格，不是任意文件路径权限。为实现全局主题，允许的应用可以读取本插件配置和你选入的素材；请不要把秘密或敏感图片作为全局主题素材。libSandy 及其 sandyd 必须由相容的 rootless 软件源正确安装，本包不携带未知二进制。
+
 ## 构建
-Theos + iOS 16.5 SDK，arm64/arm64e，rootless。GitHub Actions 自动编译、校验包结构并发布 deb 与 SHA256SUMS。
+Theos + iOS 16.5 SDK，最低部署15.0，arm64/arm64e，rootless。CI 从上游固定提交构建 libSandy 开发链接库，不将它混入本插件运行包；设备依赖由包管理器安装。GitHub Actions 自动编译、检查双架构实际最低部署版本、全局filter、只读profile、入口和预览资源，发布 deb 与 SHA256SUMS。

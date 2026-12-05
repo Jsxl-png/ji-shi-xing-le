@@ -154,9 +154,19 @@ def archive_members(data, scheme='rootless'):
     names = set()
     for member in members:
         name = member.name
+        # tarfile strips directory slashes; an absolute '/' becomes an empty
+        # name. Real dpkg roots are '.', never an empty parsed member name.
+        assert name, ('Empty/absolute-root payload path', member.name)
         while name.startswith('./'):
             name = name[2:]
+        assert not name.startswith('/'), ('Absolute payload path', member.name)
         name = name.rstrip('/')
+        # dpkg-deb emits a normal directory entry named '.' for the archive root.
+        # Accept its canonical empty-root spelling ONLY as a directory; files,
+        # links/devices and duplicate root aliases must still fail below.
+        if name in ('', '.'):
+            assert member.isdir(), ('Archive root must be a directory', member.name)
+            name = ''
         assert not name.startswith('/') and '..' not in pathlib.PurePosixPath(name).parts, ('Unsafe payload path', member.name)
         assert name not in names, ('Duplicate payload path', name)
         names.add(name)

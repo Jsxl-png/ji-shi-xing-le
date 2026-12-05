@@ -26,3 +26,14 @@ LC_LOAD_DYLIB dependency on `@rpath/libsandy.dylib` in **both architectures** of
 both PengSwitch binaries and rejects any bundled libsandy or `.tbd` payload.
 A link/build pass is not proof that the real device dependency works, nor proof
 of jailbreak availability or device interaction.
+
+## Package ownership
+
+The hosted macOS runner may record its own uid/gid when Theos creates a package.
+After the real binaries are compiled, CI raw-extracts that package and rebuilds it
+using `dpkg-deb --root-owner-group`, with the read-only profile mode explicitly
+set to 0644. This changes package ownership metadata, not the binary contents.
+The profile and enclosing payload directories are recorded as uid/gid 0:0
+(root:wheel on iOS). The final verifier still rejects a non-regular profile,
+incorrect owner/group, writable profile, or missing genuine dependency; these
+checks are never bypassed to publish a package.

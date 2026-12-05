@@ -2,8 +2,8 @@
 tbd-version: 4
 targets: [ arm64-ios, arm64e-ios ]
 install-name: '@rpath/libsandy.dylib'
-current-version: 1.0
-compatibility-version: 1.0
+current-version: 0.0
+compatibility-version: 0.0
 exports:
   - targets: [ arm64-ios, arm64e-ios ]
     symbols: [ _libSandy_applyProfile, _libSandy_works ]

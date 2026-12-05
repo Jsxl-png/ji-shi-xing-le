@@ -28,6 +28,16 @@ assert '@"开关预览"' in prefs and 'previewSwitch' in prefs
 preview = prefs.split('@implementation PSPreviewSwitch', 1)[1].split('@end', 1)[0]
 assert 'PSWritePrefs(' not in preview, 'Preview must not persist master enabled state'
 assert 'dispatch_async(dispatch_get_main_queue()' in preview
+# UIControl uses the WithTouch: selectors; shortened Swift-style names do not compile.
+for marker in ['beginTrackingWithTouch:(UITouch *)touch withEvent:',
+               '[super beginTrackingWithTouch:touch withEvent:event]',
+               'endTrackingWithTouch:(UITouch *)touch withEvent:',
+               '[super endTrackingWithTouch:touch withEvent:event]',
+               'cancelTrackingWithEvent:(UIEvent *)event',
+               '[super cancelTrackingWithEvent:event]']:
+    assert marker in preview, marker
+for invalid in ['beginTracking:', 'endTracking:', 'continueTracking:']:
+    assert invalid not in preview, invalid
 assert '[NSNotificationCenter.defaultCenter removeObserver:self]' in preview
 assert 'applyPreferences:' in preview and 'on:strongSelf.isOn' in preview
 assert 'PSWritePrefs(next)' in prefs and 'PSReadPrefs()' in prefs

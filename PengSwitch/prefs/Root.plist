@@ -5,28 +5,11 @@
     <key>title</key><string>鹏的动态开关</string>
     <key>items</key>
     <array>
+        <!-- Unused compatibility resource. PSPrefsController presents all controls directly. -->
         <dict>
             <key>cell</key><string>PSGroupCell</string>
             <key>label</key><string>鹏的动态开关 · 鹏gg</string>
-            <key>footerText</key><string>默认关闭，需手动启用。主题与素材可提前配置；关闭时保留全部配置。</string>
-        </dict>
-        <dict>
-            <key>cell</key><string>PSSwitchCell</string>
-            <key>label</key><string>启用动态开关</string>
-            <key>id</key><string>PengSwitchEnabled</string>
-            <key>defaults</key><string>com.penggg.dynamicswitch</string>
-            <key>key</key><string>enabled</string>
-            <key>default</key><false/>
-            <key>PostNotification</key><string>com.penggg.dynamicswitch/changed</string>
-        </dict>
-        <dict>
-            <key>cell</key><string>PSGroupCell</string>
-            <key>footerText</key><string>12 款原创主题、动态细节及四个位置的图片 / GIF 导入，均在卡片面板中设置。</string>
-        </dict>
-        <dict>
-            <key>cell</key><string>PSLinkCell</string>
-            <key>label</key><string>主题与素材面板</string>
-            <key>detail</key><string>PSCardController</string>
+            <key>footerText</key><string>启用开关、交互预览、12 款主题、动态周期及四个素材位置均直接显示在插件首页，无二级菜单。默认关闭；预览不会修改启用设置。作用于允许加载插件的 App 中常见标准 UISwitch，不保证 App 自绘开关或控制中心。需要兼容的越狱与插件注入环境，不代表所有机型、iOS 版本均已实测或有可用越狱。</string>
         </dict>
     </array>
 </dict>

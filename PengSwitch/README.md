@@ -42,4 +42,4 @@
 `AllowedProcesses=*` 是任意 App 申请这两处只读授权的资格，不是任意文件路径权限。为实现全局主题，允许的应用可以读取本插件配置和你选入的素材；请不要把秘密或敏感图片作为全局主题素材。libSandy 及其 sandyd 必须由相容的 rootless 软件源正确安装，本包不携带未知二进制。
 
 ## 构建
-Theos + iOS 16.5 SDK，最低部署15.0，arm64/arm64e，rootless。CI 从上游固定提交构建 libSandy 开发链接库，不将它混入本插件运行包；设备依赖由包管理器安装。GitHub Actions 自动编译、检查双架构实际最低部署版本、全局filter、只读profile、入口和预览资源，发布 deb 与 SHA256SUMS。
+Theos + iOS 16.5 SDK，最低部署15.0，arm64/arm64e，rootless。CI 使用上游固定提交的公开头文件及 `build-support/libsandy.tbd` 标准 SDK 链接接口，只编译本插件与设置组件，不在缺少私有 XPC 头的环境重编译外部 libSandy。这个文本接口不含运行实现，绝不打入 DEB；设备仍必须由包管理器安装真实 libSandy/sandyd。详见 [构建接口说明](build-support/README.md)。GitHub Actions 自动编译、检查双架构实际最低部署版本、真实动态库依赖、全局filter、只读profile、入口和预览资源，发布 deb 与 SHA256SUMS。

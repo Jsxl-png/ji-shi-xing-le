@@ -1,39 +1,135 @@
-# libSandy build-time interface
+# Native rootless / RootHide build preparation
 
-`libsandy.tbd` is a **link-time-only SDK text interface**, not a libSandy
-implementation, replacement daemon, dummy runtime dylib, or runtime payload.
-It describes the two public C symbols from upstream `libSandy.h` and the upstream
-rootless library install name. Apple SDKs use the same text-based-stub mechanism
-for dynamic dependencies. Only PengSwitch and its preferences are compiled here.
+Only iOS **15.0–17.0**, ordinary rootless and native RootHide are in scope.
+There is no rootful output or device whitelist. No build or static validation
+establishes coverage of every jailbreak, device, system version, or injected app.
 
-Verified upstream: https://github.com/opa334/libSandy/tree/9c77311172485e92bf0c439391be5a9565c877e4
+## Prepare a clean source copy first
 
-- Public API: `int libSandy_applyProfile(const char *)`, `bool libSandy_works(void)`.
-- Rootless install name from upstream Makefile: `@rpath/libsandy.dylib`.
-- `libSandy.h` SHA-256: `5b1bf6902e5df9d63fd62221f842206afab895b6362f29d5f1e929debc39bc04`.
-- Targets: arm64-ios and arm64e-ios; no simulator or macOS targets.
-- The ABI/version metadata matches the upstream dylib's default 1.0 link versions.
+```sh
+python3 build-support/prepare_variant.py SOURCE --scheme rootless
+# OR, in a DIFFERENT clean source copy:
+python3 build-support/prepare_variant.py SOURCE --scheme roothide
+```
 
-The public header is taken unchanged from the pinned upstream commit; no XPC
-private headers or macOS SDK include tree are substituted into the iOS compiler.
-This avoids unnecessarily rebuilding the external implementation, which requires
-additional private development headers not present in the CI SDK.
+The helper never copies a source tree, builds, downloads dependencies, installs,
+patches Mach-O files, changes runtime paths, or writes to a phone. The caller
+must supply an isolated source copy, with no reused build/staging objects.
 
-The real **rootless** `com.opa334.libsandy (>= 1.1.6-4)` package, including its
-working dylib, sandyd, and SandyProxy, is still required on the device. It is not
-bundled or replaced by this project. The final package verifier checks an actual
-LC_LOAD_DYLIB dependency on `@rpath/libsandy.dylib` in **both architectures** of
-both PengSwitch binaries and rejects any bundled libsandy or `.tbd` payload.
-A link/build pass is not proof that the real device dependency works, nor proof
-of jailbreak availability or device interaction.
+- `rootless`: validates and preserves the ordinary source baseline byte-for-byte:
+  `Architecture: iphoneos-arm64`, the local `file:///var/jb/.../icon.png` control
+  fallback, the absolute `/var/jb/.../icon.png` PreferenceLoader entry, and the
+  two real `/var/mobile/...` profile paths.
+- `roothide`: changes exactly `control`, the PreferenceLoader entry plist, and
+  the libSandy profile in that source copy. Architecture becomes
+  `iphoneos-arm64e`; the local control `Icon` is removed (the later release URL
+  helper sets the extracted DEBIAN/control icon); entry icon becomes `icon.png`;
+  the two profile paths become `/rootfs/var/mobile/...`.
+- Profile keys, `AllowedProcesses=[*]`, exactly two ordered `type=file` /
+  `com.apple.app-sandbox.read` extensions and their exact paths are validated
+  before any write. Mixed/unknown paths, extra capabilities, duplicate fields,
+  unexpected architecture/icons, symlinked inputs, and malformed inputs fail.
+  All content validation precedes writes; each changed file is replaced
+  atomically. An I/O failure still requires discarding the whole source copy.
+- Repeating preparation for the same scheme is byte-idempotent. Reusing an
+  already prepared RootHide copy for rootless is rejected; use a fresh copy.
 
-## Package ownership
+The JSON output reports the selected link interface and its SHA-256,
+`theos_interface_destination`, expected install name, modified files and
+required `THEOS_PACKAGE_SCHEME=...` make argument. It is a preparation receipt,
+not proof of a native build or a working dependency.
 
-The hosted macOS runner may record its own uid/gid when Theos creates a package.
-After the real binaries are compiled, CI raw-extracts that package and rebuilds it
-using `dpkg-deb --root-owner-group`, with the read-only profile mode explicitly
-set to 0644. This changes package ownership metadata, not the binary contents.
-The profile and enclosing payload directories are recorded as uid/gid 0:0
-(root:wheel on iOS). The final verifier still rejects a non-regular profile,
-incorrect owner/group, writable profile, or missing genuine dependency; these
-checks are never bypassed to publish a package.
+**Run `verify_source.py --scheme SCHEME` AFTER preparation in that copy.**
+A RootHide copy is intentionally different from the checked-in rootless
+baseline. Source checks before preparation do not validate the RootHide input.
+
+## Native Theos and the two link-only interfaces
+
+Use pinned `roothide/theos` for BOTH schemes:
+`958fea4f779943505b15b93c88bb4db8d97b346d`, with recursive submodules
+`roothide/headers e1132e2bbc3ca15c50e2311bcd349cb7353409e1` and
+`roothide/lib 85e9b5b8aff11bbefc59525c64c8f55149926e56`.
+Use a recorded macOS/Xcode Apple toolchain with the new arm64e ABI and the
+real iPhoneOS16.5 SDK. Both Makefiles retain arm64 + arm64e, deployment 15.0,
+default rootless, and reject all schemes except rootless / roothide.
+
+| Scheme | Link-only source | Copy to Theos before linking | Install name |
+|---|---|---|---|
+| rootless | `build-support/libsandy.tbd` | `$THEOS/lib/iphone/rootless/libsandy.tbd` | `@rpath/libsandy.dylib` |
+| roothide | `build-support/libsandy-roothide.tbd` | `$THEOS/lib/iphone/roothide/libsandy.tbd` | `@loader_path/.jbroot/usr/lib/libsandy.dylib` |
+
+Use the selected interface at the exact scheme-specific destination; the helper
+reports it but does NOT edit the shared Theos SDK. Explicitly pass the matching
+scheme to `make clean` and `make package FINALPACKAGE=1 DEBUG=0`. Preparation
+alone does not change the default scheme or make a rootless binary native
+RootHide. Never just rename a package architecture or run a blind patcher.
+
+Both TBD files describe only `_libSandy_applyProfile` and `_libSandy_works`,
+for `arm64-ios` / `arm64e-ios`. They are SDK text interfaces, not executable
+libSandy implementations, replacement daemons, or dummy runtime dylibs. No TBD,
+libsandy runtime, sandyd, or SandyProxy may be bundled in PengSwitch's payload.
+The real matching-architecture `com.opa334.libsandy (>= 1.1.6-4)` is required.
+
+Rootless API/header provenance:
+https://github.com/opa334/libSandy/tree/9c77311172485e92bf0c439391be5a9565c877e4
+
+Official ordinary-rootless runtime index (NOT a RootHide inference):
+https://github.com/opa334/opa334.github.io/blob/86d057401672b119d363c3e43c9eb5a0d8a40e2f/Packages#L1788-L1803
+
+Immutable official ordinary-rootless package:
+https://raw.githubusercontent.com/opa334/opa334.github.io/86d057401672b119d363c3e43c9eb5a0d8a40e2f/debs/com.opa334.libsandy_1.1.6-4_iphoneos-arm64.deb
+
+- Public header SHA-256:
+  `5b1bf6902e5df9d63fd62221f842206afab895b6362f29d5f1e929debc39bc04`.
+- Ordinary-rootless runtime DEB SHA-256, matching the author's Packages index:
+  `568c98650d8b452d68a1f893ec87f02a4f7082848b1abeec80531c4c9d484065`.
+- Corrected rootless TBD SHA-256:
+  `0f4c572d0fed4721062614cb36a7d01f7435055549f42a463a8a138150795ff4`.
+- The actual `com.opa334.libsandy 1.1.6-4 / iphoneos-arm64` DEB was downloaded,
+  hash-checked and extracted without running any package scripts. Its real
+  `var/jb/usr/lib/libsandy.dylib` has arm64 and new-ABI arm64e slices; BOTH
+  have install name `@rpath/libsandy.dylib`, LC_ID_DYLIB current_version=0,
+  compatibility_version=0, iOS minOS 15.0 and SDK 16.4. Therefore the rootless
+  TBD now uses 0.0 / 0.0 rather than its previously incorrect 1.0 / 1.0.
+  These are observed binary link-version fields, not a fabricated API minimum.
+
+RootHide provenance:
+https://github.com/roothide/libSandy/blob/00089fd9bc3cc4c1ba9e85ec3cc8ab25791d1c2b/Makefile
+
+Official published package, immutable repository snapshot:
+https://raw.githubusercontent.com/roothide/roothide.github.io/6ff51f2012b268335bf30c1c29476a4315ce1aeb/debfiles/com.opa334.libsandy_1.1.6-4_iphoneos-arm64e.deb
+
+- Published DEB SHA-256:
+  `81a1eeb17480b6ee200f8f4bf815892e6f58cc55f5aea6d7abe899db11da4bb5`.
+- RootHide TBD SHA-256:
+  `2033519e10309ab85aa09e74205ee7e37443d325fb7b308adc8680c084dcf9a8`.
+- The verified client has arm64 + arm64e, minOS 15.0, SDK 16.4, and the exact
+  RootHide install name shown above. BOTH slices' LC_ID_DYLIB current and
+  compatibility versions are **0**, so the native TBD uses 0.0 / 0.0. This was
+  verified independently from the ordinary-rootless runtime above. An invented
+  higher compatibility requirement could cause dyld to reject the real runtime.
+- Current fork source and the published DEB are pinned separately; byte-for-byte
+  reproducibility between that fork HEAD and that release has not been proven.
+
+Official RootHide sandyd applies `jbroot()` to profile file paths. `/rootfs/...`
+in the profile therefore encodes access to the original filesystem. Runtime
+and prefs continue to use the original real `/var/mobile/...` paths: never
+blindly prefix those code paths. `libSandy_applyProfile` success is not proof
+that tokens were consumed or files can be opened. Writing prefs, sandyd/XPC,
+SandyProxy/securityd, Bootstrap-only injection, and actual app coverage still
+require separate runtime testing. No unnecessary libroot/libroothide API or
+broad sandbox entitlement is added to this project.
+
+## Package ownership and final verification
+
+The hosted runner's uid/gid must not leak into package ownership. After native
+compilation, raw-extract and rebuild with `dpkg-deb --root-owner-group`, keeping
+the regular read-only profile at mode 0644 and its payload parents uid/gid 0:0
+(root:wheel on iOS). This changes ownership metadata, not the binary contents.
+
+The final scheme-aware verifier must parse both architectures' real load
+commands, deployment target, payload prefix, profile paths, dependency identity,
+icon and ownership. It must reject bundled libSandy/TBD payloads and fabricated
+.jbroot links. A successful link is not proof of installed dependency behavior,
+SpringBoard/Preferences injection, or device coverage. Do not directly run
+libSandy's upstream install/release scripts: they also build rootful variants.

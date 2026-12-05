@@ -12,7 +12,7 @@
 // Header-only API shared by the injected runtime and Preferences preview.
 
 static inline NSArray<NSString *> *PSThemeNames(void) {
-    return @[@"purple", @"blue", @"red", @"pink", @"green", @"aurora", @"sunset", @"sakura", @"nebula", @"firefly", @"rainbow", @"coral"];
+    return @[@"purple", @"blue", @"red", @"pink", @"green", @"aurora", @"sunset", @"sakura", @"nebula", @"firefly", @"rainbow", @"coral", @"sharingan3", @"mangekyo3", @"mangekyo6"];
 }
 static inline NSDictionary *PSReadPreferences(void) {
     return PSReadGlobalPreferences();
@@ -25,6 +25,11 @@ static inline CGFloat PSSpeed(NSDictionary *d) {
     id n = d[@"speed"];
     double s = [n isKindOfClass:NSNumber.class] ? [n doubleValue] : 2.4;
     return isfinite(s) ? MIN(8.0, MAX(0.6, s)) : 2.4;
+}
+static inline CGFloat PSThumbScale(NSDictionary *prefs) {
+    id n = prefs[@"thumbScale"];
+    double scale = [n isKindOfClass:NSNumber.class] ? [n doubleValue] : 1.0;
+    return isfinite(scale) ? MIN(1.4, MAX(0.6, scale)) : 1.0;
 }
 static inline NSString *PSSelectedTheme(NSDictionary *d) {
     id t = d[@"theme"];
@@ -45,6 +50,9 @@ static inline NSArray<UIColor *> *PSPalette(NSString *theme) {
     if ([theme isEqualToString:@"firefly"]) return @[PSColor(.07,.28,.24), PSColor(.77,.98,.25)];
     if ([theme isEqualToString:@"rainbow"]) return @[PSColor(.44,.24,.91), PSColor(1,.54,.35)];
     if ([theme isEqualToString:@"coral"]) return @[PSColor(.94,.26,.31), PSColor(1,.75,.54)];
+    if ([theme isEqualToString:@"sharingan3"]) return @[PSColor(.55,.025,.055), PSColor(.98,.14,.17)];
+    if ([theme isEqualToString:@"mangekyo3"]) return @[PSColor(.40,.01,.07), PSColor(.88,.07,.14)];
+    if ([theme isEqualToString:@"mangekyo6"]) return @[PSColor(.34,.01,.06), PSColor(1,.19,.24)];
     return @[PSColor(.38,.16,.83), PSColor(.88,.57,1)];
 }
 
@@ -65,12 +73,61 @@ static inline UIImage *PSThemeImage(NSString *theme, BOOL on, BOOL thumb) {
         [clip addClip];
         UIColor *a = on ? p[0] : PSColor(.24,.26,.34);
         UIColor *b = on ? p[1] : PSColor(.53,.56,.65);
-        if (thumb) { a = PSColor(.98,.97,1); b = on ? p[1] : PSColor(.78,.81,.89); }
+        BOOL eyeTheme=[@[@"sharingan3",@"mangekyo3",@"mangekyo6"] containsObject:theme];
+        if (eyeTheme && !on) { a=PSColor(.11,.025,.035); b=PSColor(.25,.06,.08); }
+        if (thumb && !eyeTheme) { a = PSColor(.98,.97,1); b = on ? p[1] : PSColor(.78,.81,.89); }
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
         CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)@[(__bridge id)a.CGColor,(__bridge id)b.CGColor], NULL);
         CGContextDrawLinearGradient(c,grad,CGPointZero,CGPointMake(size.width,size.height),0);
         CGGradientRelease(grad); CGColorSpaceRelease(space);
-        if (thumb) {
+        if (thumb && eyeTheme) {
+            // Original compact eye motifs; geometry stays in the nominal 27 pt art.
+            CGContextSaveGState(c); CGContextTranslateCTM(c,13.5,13.5);
+            UIColor *ink=[PSColor(.025,.008,.015) colorWithAlphaComponent:on ? .98 : .82];
+            [ink setStroke];
+            UIBezierPath *iris=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-11.3,-11.3,22.6,22.6)];
+            iris.lineWidth=1.2; [iris stroke];
+            UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-7.1,-7.1,14.2,14.2)];
+            ring.lineWidth=.65; [ring stroke];
+            [ink setFill];
+            if ([theme isEqualToString:@"sharingan3"]) {
+                // Three separated comma-shaped tomoe around a clean round pupil.
+                for (NSInteger i=0;i<3;i++) {
+                    CGContextSaveGState(c); CGContextRotateCTM(c,i*2*M_PI/3);
+                    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-1.8,-8.9,3.6,3.6)] fill];
+                    UIBezierPath *tail=[UIBezierPath bezierPath];
+                    [tail moveToPoint:CGPointMake(.5,-8.8)];
+                    [tail addCurveToPoint:CGPointMake(5.2,-6.8) controlPoint1:CGPointMake(2.5,-9.2) controlPoint2:CGPointMake(4.5,-8)];
+                    [tail addCurveToPoint:CGPointMake(.9,-5.6) controlPoint1:CGPointMake(3.6,-7) controlPoint2:CGPointMake(2.4,-4.8)];
+                    [tail closePath]; [tail fill]; CGContextRestoreGState(c);
+                }
+            } else if ([theme isEqualToString:@"mangekyo3"]) {
+                // Three swept blades, not the legacy six-petal pinwheel.
+                for (NSInteger i=0;i<3;i++) {
+                    CGContextSaveGState(c); CGContextRotateCTM(c,i*2*M_PI/3);
+                    UIBezierPath *blade=[UIBezierPath bezierPath];
+                    [blade moveToPoint:CGPointMake(0,-2.2)];
+                    [blade addCurveToPoint:CGPointMake(1.8,-10.5) controlPoint1:CGPointMake(-4.8,-4.6) controlPoint2:CGPointMake(-3,-9.3)];
+                    [blade addCurveToPoint:CGPointMake(8.8,-3.8) controlPoint1:CGPointMake(5.5,-10.1) controlPoint2:CGPointMake(8.7,-7.4)];
+                    [blade addCurveToPoint:CGPointMake(1.8,-.5) controlPoint1:CGPointMake(5.7,-6.3) controlPoint2:CGPointMake(4.3,-2.8)];
+                    [blade closePath]; [blade fill]; CGContextRestoreGState(c);
+                }
+            } else {
+                // Six radial points with a red inner iris and black central pupil.
+                UIBezierPath *star=[UIBezierPath bezierPath];
+                for (NSInteger i=0;i<12;i++) {
+                    CGFloat angle=-M_PI_2+i*M_PI/6, radius=i%2 ? 4.7 : 10.5;
+                    CGPoint point=CGPointMake(cos(angle)*radius,sin(angle)*radius);
+                    if (i==0) [star moveToPoint:point]; else [star addLineToPoint:point];
+                }
+                [star closePath]; [star fill];
+                [(on ? p[1] : PSColor(.30,.055,.075)) setFill];
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-4.1,-4.1,8.2,8.2)] fill];
+            }
+            [ink setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-2.6,-2.6,5.2,5.2)] fill];
+            CGContextRestoreGState(c);
+        } else if (thumb) {
             // Six curved petals form a pinwheel; its asymmetric center makes rotation legible.
             CGPoint center = CGPointMake(13.5,13.5);
             for (NSInteger i=0;i<6;i++) {

@@ -12,7 +12,15 @@
 // Header-only API shared by the injected runtime and Preferences preview.
 
 static inline NSArray<NSString *> *PSThemeNames(void) {
-    return @[@"purple", @"blue", @"red", @"pink", @"green", @"aurora", @"sunset", @"sakura", @"nebula", @"firefly", @"rainbow", @"coral", @"sharingan3", @"mangekyo3", @"mangekyo6"];
+    return @[@"purple", @"blue", @"red", @"pink", @"green", @"aurora", @"sunset", @"sakura", @"nebula", @"firefly", @"rainbow", @"coral", @"sharingan3", @"mangekyo3", @"mangekyo6", @"icecrystal", @"amberpulse", @"mintglass", @"liquid27"];
+}
+static inline NSDictionary<NSString *, NSString *> *PSThemeDisplayNames(void) {
+    return @{
+        @"purple":@"写轮风·紫", @"blue":@"写轮风·蓝", @"red":@"写轮风·红", @"pink":@"写轮风·粉", @"green":@"写轮风·绿",
+        @"aurora":@"极光", @"sunset":@"日落", @"sakura":@"樱花", @"nebula":@"星云", @"firefly":@"萤火花园", @"rainbow":@"彩虹云", @"coral":@"荧光珊瑚",
+        @"sharingan3":@"写轮眼·三勾玉", @"mangekyo3":@"万花筒·三刃", @"mangekyo6":@"万花筒·六芒",
+        @"icecrystal":@"冰蓝水晶", @"amberpulse":@"琥珀脉冲", @"mintglass":@"薄荷玻璃", @"liquid27":@"iOS 27 · 液态玻璃"
+    };
 }
 static inline NSDictionary *PSReadPreferences(void) {
     return PSReadGlobalPreferences();
@@ -26,10 +34,18 @@ static inline CGFloat PSSpeed(NSDictionary *d) {
     double s = [n isKindOfClass:NSNumber.class] ? [n doubleValue] : 2.4;
     return isfinite(s) ? MIN(8.0, MAX(0.6, s)) : 2.4;
 }
+// Legacy fallback only; both legacy and state-specific values share 60–180% limits.
 static inline CGFloat PSThumbScale(NSDictionary *prefs) {
     id n = prefs[@"thumbScale"];
     double scale = [n isKindOfClass:NSNumber.class] ? [n doubleValue] : 1.0;
-    return isfinite(scale) ? MIN(1.4, MAX(0.6, scale)) : 1.0;
+    return isfinite(scale) ? MIN(1.8, MAX(0.6, scale)) : 1.0;
+}
+static inline CGFloat PSThumbScaleForState(NSDictionary *prefs, BOOL on) {
+    id n = prefs[on ? @"thumbScaleOn" : @"thumbScaleOff"];
+    // Only absence permits legacy fallback. An invalid override defaults on its own.
+    if (!n) return PSThumbScale(prefs);
+    double scale = [n isKindOfClass:NSNumber.class] ? [n doubleValue] : 1.0;
+    return isfinite(scale) ? MIN(1.8, MAX(0.6, scale)) : 1.0;
 }
 static inline NSString *PSSelectedTheme(NSDictionary *d) {
     id t = d[@"theme"];
@@ -53,6 +69,10 @@ static inline NSArray<UIColor *> *PSPalette(NSString *theme) {
     if ([theme isEqualToString:@"sharingan3"]) return @[PSColor(.55,.025,.055), PSColor(.98,.14,.17)];
     if ([theme isEqualToString:@"mangekyo3"]) return @[PSColor(.40,.01,.07), PSColor(.88,.07,.14)];
     if ([theme isEqualToString:@"mangekyo6"]) return @[PSColor(.34,.01,.06), PSColor(1,.19,.24)];
+    if ([theme isEqualToString:@"icecrystal"]) return @[PSColor(.035,.27,.55), PSColor(.32,.86,1)];
+    if ([theme isEqualToString:@"amberpulse"]) return @[PSColor(.42,.12,.015), PSColor(1,.68,.12)];
+    if ([theme isEqualToString:@"mintglass"]) return @[PSColor(.025,.40,.34), PSColor(.54,.98,.80)];
+    if ([theme isEqualToString:@"liquid27"]) return @[PSColor(.10,.72,.36), PSColor(.37,.88,.56)];
     return @[PSColor(.38,.16,.83), PSColor(.88,.57,1)];
 }
 
@@ -76,11 +96,153 @@ static inline UIImage *PSThemeImage(NSString *theme, BOOL on, BOOL thumb) {
         BOOL eyeTheme=[@[@"sharingan3",@"mangekyo3",@"mangekyo6"] containsObject:theme];
         if (eyeTheme && !on) { a=PSColor(.11,.025,.035); b=PSColor(.25,.06,.08); }
         if (thumb && !eyeTheme) { a = PSColor(.98,.97,1); b = on ? p[1] : PSColor(.78,.81,.89); }
+        BOOL iceTheme=[theme isEqualToString:@"icecrystal"];
+        BOOL amberTheme=[theme isEqualToString:@"amberpulse"];
+        BOOL mintTheme=[theme isEqualToString:@"mintglass"];
+        BOOL liquidTheme=[theme isEqualToString:@"liquid27"];
+        // New themes retain their material identity in OFF, with subdued light.
+        if (iceTheme) {
+            a=thumb ? (on ? PSColor(.91,.99,1) : PSColor(.63,.77,.83)) : (on ? p[0] : PSColor(.08,.14,.22));
+            b=thumb ? (on ? PSColor(.35,.80,.98) : PSColor(.23,.43,.55)) : (on ? p[1] : PSColor(.25,.39,.48));
+        } else if (amberTheme) {
+            a=thumb ? (on ? PSColor(1,.91,.55) : PSColor(.69,.56,.36)) : (on ? p[0] : PSColor(.18,.13,.08));
+            b=thumb ? (on ? PSColor(.94,.46,.05) : PSColor(.37,.26,.14)) : (on ? p[1] : PSColor(.42,.31,.16));
+        } else if (mintTheme) {
+            a=thumb ? (on ? PSColor(.91,1,.96) : PSColor(.61,.77,.71)) : (on ? p[0] : PSColor(.07,.18,.16));
+            b=thumb ? (on ? PSColor(.39,.88,.73) : PSColor(.24,.43,.37)) : (on ? p[1] : PSColor(.24,.43,.37));
+        } else if (liquidTheme) {
+            // Original system-like approximation, not Apple artwork or live refraction.
+            a=thumb ? PSColor(.99,1,1) : (on ? p[0] : PSColor(.47,.50,.54));
+            b=thumb ? (on ? PSColor(.82,.91,.86) : PSColor(.80,.83,.87)) : (on ? p[1] : PSColor(.69,.72,.75));
+            a=[a colorWithAlphaComponent:thumb ? .97 : .86];
+            b=[b colorWithAlphaComponent:thumb ? .94 : .80];
+        }
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
         CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)@[(__bridge id)a.CGColor,(__bridge id)b.CGColor], NULL);
         CGContextDrawLinearGradient(c,grad,CGPointZero,CGPointMake(size.width,size.height),0);
         CGGradientRelease(grad); CGColorSpaceRelease(space);
-        if (thumb && eyeTheme) {
+        if (iceTheme) {
+            // Faceted hexagonal ice with a six-armed snow engraving, not petals.
+            if (thumb) {
+                CGPoint center=CGPointMake(13.5,13.5);
+                for (NSInteger i=0;i<6;i++) {
+                    CGFloat u=-M_PI_2+i*M_PI/3, v=u+M_PI/3;
+                    UIBezierPath *facet=[UIBezierPath bezierPath];
+                    [facet moveToPoint:center];
+                    [facet addLineToPoint:CGPointMake(13.5+11*cos(u),13.5+11*sin(u))];
+                    [facet addLineToPoint:CGPointMake(13.5+11*cos(v),13.5+11*sin(v))];
+                    [facet closePath];
+                    [[(i%2 ? UIColor.whiteColor : p[0]) colorWithAlphaComponent:on ? .28 : .20] setFill]; [facet fill];
+                    [[p[0] colorWithAlphaComponent:.55] setStroke]; facet.lineWidth=.7; [facet stroke];
+                }
+                CGContextSaveGState(c); CGContextTranslateCTM(c,13.5,13.5);
+                for (NSInteger i=0;i<6;i++) {
+                    CGContextSaveGState(c); CGContextRotateCTM(c,i*M_PI/3);
+                    UIBezierPath *arm=[UIBezierPath bezierPath];
+                    [arm moveToPoint:CGPointMake(0,-2)]; [arm addLineToPoint:CGPointMake(0,-9)];
+                    [arm moveToPoint:CGPointMake(-2,-8)]; [arm addLineToPoint:CGPointMake(0,-6)]; [arm addLineToPoint:CGPointMake(2,-8)];
+                    [[UIColor colorWithWhite:1 alpha:on ? .95 : .72] setStroke]; arm.lineWidth=1.1; [arm stroke];
+                    CGContextRestoreGState(c);
+                }
+                CGContextRestoreGState(c);
+            } else {
+                for (NSInteger i=0;i<4;i++) {
+                    CGFloat x=2+i*11;
+                    UIBezierPath *shard=[UIBezierPath bezierPath];
+                    [shard moveToPoint:CGPointMake(x,27)]; [shard addLineToPoint:CGPointMake(x+7,4+(i%2)*5)];
+                    [shard addLineToPoint:CGPointMake(x+15,27)]; [shard closePath];
+                    [[UIColor colorWithWhite:1 alpha:on ? .16+(i%2)*.12 : .12] setFill]; [shard fill];
+                    [[UIColor colorWithWhite:1 alpha:on ? .55 : .34] setStroke]; shard.lineWidth=.7; [shard stroke];
+                }
+                for (NSInteger i=0;i<2;i++) {
+                    CGPoint center=CGPointMake(i ? 40 : 11,14);
+                    UIBezierPath *snow=[UIBezierPath bezierPath];
+                    for (NSInteger j=0;j<3;j++) {
+                        CGFloat angle=j*M_PI/3;
+                        [snow moveToPoint:CGPointMake(center.x-4*cos(angle),center.y-4*sin(angle))];
+                        [snow addLineToPoint:CGPointMake(center.x+4*cos(angle),center.y+4*sin(angle))];
+                    }
+                    [[UIColor colorWithWhite:1 alpha:on ? .9 : .62] setStroke]; snow.lineWidth=1; [snow stroke];
+                }
+            }
+        } else if (amberTheme) {
+            // Angular copper traces and an asymmetric oscilloscope pulse.
+            UIColor *ink=thumb ? PSColor(.29,.10,.015) : PSColor(1,.88,.48);
+            if (thumb) {
+                UIBezierPath *chip=[UIBezierPath bezierPath];
+                for (NSInteger i=0;i<8;i++) {
+                    CGFloat angle=M_PI/8+i*M_PI/4;
+                    CGPoint point=CGPointMake(13.5+10.5*cos(angle),13.5+10.5*sin(angle));
+                    if (i==0) [chip moveToPoint:point]; else [chip addLineToPoint:point];
+                }
+                [chip closePath]; [[ink colorWithAlphaComponent:.12] setFill]; [chip fill];
+                [[ink colorWithAlphaComponent:on ? .85 : .7] setStroke]; chip.lineWidth=1; [chip stroke];
+            } else {
+                UIBezierPath *traces=[UIBezierPath bezierPath];
+                [traces moveToPoint:CGPointMake(5,9)]; [traces addLineToPoint:CGPointMake(17,9)]; [traces addLineToPoint:CGPointMake(21,5)];
+                [traces moveToPoint:CGPointMake(30,26)]; [traces addLineToPoint:CGPointMake(35,22)]; [traces addLineToPoint:CGPointMake(46,22)];
+                [[ink colorWithAlphaComponent:on ? .5 : .36] setStroke]; traces.lineWidth=.9; [traces stroke];
+            }
+            UIBezierPath *pulse=[UIBezierPath bezierPath];
+            if (thumb) {
+                [pulse moveToPoint:CGPointMake(5,14)]; [pulse addLineToPoint:CGPointMake(9,14)];
+                [pulse addLineToPoint:CGPointMake(11,8)]; [pulse addLineToPoint:CGPointMake(14,19)];
+                [pulse addLineToPoint:CGPointMake(17,11)]; [pulse addLineToPoint:CGPointMake(19,14)]; [pulse addLineToPoint:CGPointMake(22,14)];
+            } else {
+                [pulse moveToPoint:CGPointMake(2,16)]; [pulse addLineToPoint:CGPointMake(12,16)];
+                [pulse addLineToPoint:CGPointMake(17,10)]; [pulse addLineToPoint:CGPointMake(22,22)];
+                [pulse addLineToPoint:CGPointMake(28,8)]; [pulse addLineToPoint:CGPointMake(34,16)]; [pulse addLineToPoint:CGPointMake(49,16)];
+            }
+            [[ink colorWithAlphaComponent:on ? .96 : .78] setStroke]; pulse.lineWidth=thumb ? 1.65 : 1.5; [pulse stroke];
+            [ink setFill];
+            for (NSInteger i=0;i<2;i++) {
+                CGFloat x=thumb ? (i ? 20.5 : 5) : (i ? 43 : 7), y=thumb ? 14 : 16;
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x-1.4,y-1.4,2.8,2.8)] fill];
+            }
+        } else if (mintTheme) {
+            // Translucent glass lens, separate bubbles and curved specular glints.
+            UIBezierPath *lens=[UIBezierPath bezierPathWithRoundedRect:CGRectInset(r,3,3) cornerRadius:(size.height-6)/2];
+            [[UIColor colorWithWhite:1 alpha:on ? .12 : .08] setFill]; [lens fill];
+            [[(thumb ? p[0] : UIColor.whiteColor) colorWithAlphaComponent:on ? .56 : .42] setStroke]; lens.lineWidth=.85; [lens stroke];
+            UIBezierPath *sheen=[UIBezierPath bezierPath];
+            [sheen moveToPoint:CGPointMake(0,thumb ? 12 : 14)];
+            [sheen addCurveToPoint:CGPointMake(size.width,4) controlPoint1:CGPointMake(size.width*.3,1) controlPoint2:CGPointMake(size.width*.7,12)];
+            [sheen addLineToPoint:CGPointMake(size.width,0)]; [sheen addLineToPoint:CGPointZero]; [sheen closePath];
+            [[UIColor colorWithWhite:1 alpha:on ? .22 : .13] setFill]; [sheen fill];
+            const CGPoint thumbCenters[]={{9,10},{17.5,17.5},{18,6.5}};
+            const CGFloat thumbRadii[]={4.2,4,2.1};
+            const CGPoint trackCenters[]={{9,19},{21,9},{34,19},{44,11}};
+            const CGFloat trackRadii[]={4,2.5,4.5,3};
+            for (NSUInteger i=0;i<(thumb ? 3u : 4u);i++) {
+                CGPoint center=thumb ? thumbCenters[i] : trackCenters[i];
+                CGFloat radius=thumb ? thumbRadii[i] : trackRadii[i];
+                UIBezierPath *bubble=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(center.x-radius,center.y-radius,radius*2,radius*2)];
+                [[UIColor colorWithWhite:1 alpha:on ? .19 : .10] setFill]; [bubble fill];
+                [[(thumb ? p[0] : UIColor.whiteColor) colorWithAlphaComponent:on ? .76 : .63] setStroke]; bubble.lineWidth=.9; [bubble stroke];
+                UIBezierPath *glint=[UIBezierPath bezierPathWithArcCenter:center radius:radius*.66 startAngle:M_PI endAngle:1.5*M_PI clockwise:YES];
+                [[UIColor colorWithWhite:1 alpha:on ? .98 : .8] setStroke]; glint.lineWidth=1.1; [glint stroke];
+            }
+        } else if (liquidTheme) {
+            // Quiet system-toggle silhouette: luminous rim and crescent, no bubbles.
+            UIBezierPath *rim=[UIBezierPath bezierPathWithRoundedRect:CGRectInset(r,1.2,1.2) cornerRadius:(size.height-2.4)/2];
+            [[UIColor colorWithWhite:1 alpha:thumb ? .88 : .38] setStroke]; rim.lineWidth=.9; [rim stroke];
+            UIBezierPath *bevel=[UIBezierPath bezierPathWithRoundedRect:CGRectInset(r,2.4,2.4) cornerRadius:(size.height-4.8)/2];
+            [[PSColor(.10,.20,.16) colorWithAlphaComponent:thumb ? .12 : .09] setStroke]; bevel.lineWidth=.8; [bevel stroke];
+            if (thumb) {
+                CGPoint center=CGPointMake(13.5,13.5);
+                for (NSInteger i=0;i<3;i++) {
+                    UIBezierPath *shade=[UIBezierPath bezierPathWithArcCenter:center radius:10.8-i*.65 startAngle:.12*M_PI endAngle:.84*M_PI clockwise:YES];
+                    [[PSColor(.16,.25,.21) colorWithAlphaComponent:.055-i*.012] setStroke]; shade.lineWidth=1; [shade stroke];
+                }
+                UIBezierPath *crescent=[UIBezierPath bezierPathWithArcCenter:center radius:10.5 startAngle:1.08*M_PI endAngle:1.79*M_PI clockwise:YES];
+                [[UIColor colorWithWhite:1 alpha:.96] setStroke]; crescent.lineWidth=1.8; crescent.lineCapStyle=kCGLineCapRound; [crescent stroke];
+            } else {
+                UIBezierPath *reflection=[UIBezierPath bezierPath];
+                [reflection moveToPoint:CGPointMake(8,8)];
+                [reflection addCurveToPoint:CGPointMake(43,8) controlPoint1:CGPointMake(16,3.5) controlPoint2:CGPointMake(35,3.5)];
+                [[UIColor colorWithWhite:1 alpha:on ? .38 : .31] setStroke]; reflection.lineWidth=1; reflection.lineCapStyle=kCGLineCapRound; [reflection stroke];
+            }
+        } else if (thumb && eyeTheme) {
             // Original compact eye motifs; geometry stays in the nominal 27 pt art.
             CGContextSaveGState(c); CGContextTranslateCTM(c,13.5,13.5);
             UIColor *ink=[PSColor(.025,.008,.015) colorWithAlphaComponent:on ? .98 : .82];

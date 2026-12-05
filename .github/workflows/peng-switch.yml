@@ -1,6 +1,7 @@
 name: Build Peng Dynamic Switch Dual Native
 # 0.2.2 / build5: only ordinary rootless + native RootHide, iOS 15.0–17.0.
 # Both variants contain real arm64 + arm64e Mach-O; neither is a converted DEB.
+# Archive gate fix: accept the real dpkg '.' directory root, never files/links or duplicate aliases.
 
 'on':
   push:

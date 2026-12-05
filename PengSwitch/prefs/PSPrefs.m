@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <Preferences/PSViewController.h>
+#import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
@@ -17,7 +19,7 @@ static const NSUInteger PSMaxBytes = 16 * 1024 * 1024;
 static UIColor *PSPurple(void) { return [UIColor colorWithRed:.66 green:.43 blue:1 alpha:1]; }
 static UIColor *PSCardColor(void) { return [UIColor colorWithRed:.105 green:.085 blue:.16 alpha:1]; }
 static NSArray<NSString *> *PSAssetKeys(void) { return @[@"thumbOn", @"thumbOff", @"trackOn", @"trackOff"]; }
-static NSDictionary *PSDefaults(void) { return @{@"enabled":@YES, @"theme":@"purple", @"continuous":@YES, @"rotate":@YES, @"speed":@2.4}; }
+static NSDictionary *PSDefaults(void) { return @{@"enabled":@NO, @"theme":@"purple", @"continuous":@YES, @"rotate":@YES, @"speed":@2.4}; }
 static BOOL PSRegularFile(NSString *path) {
     struct stat st; return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode);
 }
@@ -120,7 +122,9 @@ static BOOL PSInspectImage(NSString *path, NSString **reason, BOOL *isGIF) {
     CGImageSourceRef source = encoded ? CGImageSourceCreateWithData((__bridge CFDataRef)encoded, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO}) : NULL;
     if (!source) { *reason = @"这不是可识别的图片。"; return NO; }
     CFStringRef type = CGImageSourceGetType(source);
-    *isGIF = type && CFEqual(type, (__bridge CFStringRef)UTTypeGIF.identifier);
+    BOOL supported = type && (CFEqual(type, CFSTR("public.png")) || CFEqual(type, CFSTR("public.jpeg")) || CFEqual(type, CFSTR("com.compuserve.gif")));
+    if (!supported) { CFRelease(source); *reason = @"目前仅支持 PNG、JPEG、GIF，请将 HEIC 等其他格式转换后导入。"; return NO; }
+    *isGIF = CFEqual(type, (__bridge CFStringRef)UTTypeGIF.identifier);
     size_t count = CGImageSourceGetCount(source); BOOL valid = count > 0 && count <= 120;
     double pixels = 0; size_t decodedBytes = 0;
     for (size_t i = 0; valid && i < count; i++) {
@@ -159,7 +163,50 @@ static UIImage *PSThumbnail(NSString *path) {
     if (image) CGImageRelease(image); CFRelease(source); return result;
 }
 
-@interface PSPrefsController : PSViewController <PHPickerViewControllerDelegate>
+// Keep the principal class a standard list controller. Never replace its table view.
+@interface PSPrefsController : PSListController
+@end
+
+@implementation PSPrefsController
+- (NSMutableArray *)specifiers {
+    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    return _specifiers;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"鹏的动态开关";
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // The card panel can change the same key; refresh when coming back.
+    PSSpecifier *enabledSpecifier = [self specifierForID:@"PengSwitchEnabled"];
+    if (enabledSpecifier) [self reloadSpecifier:enabledSpecifier animated:NO];
+}
+- (id)readPreferenceValue:(PSSpecifier *)specifier {
+    NSString *key = [specifier propertyForKey:@"key"];
+    if (![key isEqualToString:@"enabled"]) return [super readPreferenceValue:specifier];
+    id value = PSReadPrefs()[key];
+    return [value isKindOfClass:NSNumber.class] ? @([value boolValue]) : @NO;
+}
+- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
+    NSString *key = [specifier propertyForKey:@"key"];
+    if (![key isEqualToString:@"enabled"]) {
+        [super setPreferenceValue:value specifier:specifier];
+        return;
+    }
+    // Use the same atomic writer + Darwin notification as the card panel.
+    NSMutableDictionary *next = PSReadPrefs();
+    next[key] = @([value isKindOfClass:NSNumber.class] && [value boolValue]);
+    if (!PSWritePrefs(next)) {
+        [self reloadSpecifier:specifier animated:NO];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的动态开关" message:@"偏好保存失败，未应用更改。请检查 /var/mobile/Library/Preferences 的写入权限。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        if (self.view.window && !self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+@end
+
+@interface PSCardController : PSViewController <PHPickerViewControllerDelegate>
 @property(nonatomic,strong) NSMutableDictionary *prefs;
 @property(nonatomic,strong) UIStackView *stack;
 @property(nonatomic,strong) UILabel *speedLabel;
@@ -173,15 +220,20 @@ static UIImage *PSThumbnail(NSString *path) {
 @property(nonatomic,strong) dispatch_queue_t importQueue;
 @end
 
-@implementation PSPrefsController
+@implementation PSCardController
+// PSViewController supports both init and the legacy initForContentSize: loader path.
+// No UI work belongs in either initializer; install our own UIView in loadView.
+- (void)loadView {
+    UIView *rootView = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    rootView.backgroundColor = [UIColor colorWithRed:.045 green:.035 blue:.075 alpha:1];
+    self.view = rootView;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"鹏的动态开关";
     self.prefs = PSReadPrefs(); self.assetViews = [NSMutableDictionary dictionary]; self.assetLabels = [NSMutableDictionary dictionary];
     self.tokens = [NSMutableDictionary dictionary]; self.themeButtons = [NSMutableArray array]; self.toggles = [NSMutableDictionary dictionary];
     self.importQueue = dispatch_queue_create("com.penggg.dynamicswitch.import", DISPATCH_QUEUE_SERIAL);
-    self.view = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.view.backgroundColor = [UIColor colorWithRed:.045 green:.035 blue:.075 alpha:1];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:scroll];
@@ -199,7 +251,7 @@ static UIImage *PSThumbnail(NSString *path) {
     [hero addArrangedSubview:[self label:@"鹏的动态开关" size:29 color:UIColor.whiteColor]];
     [hero addArrangedSubview:[self label:@"让每一次切换，都有自己的光。" size:14 color:UIColor.lightGrayColor]];
     [hero addArrangedSubview:[self label:@"作者 鹏gg  ·  原创动态主题" size:12 color:PSPurple()]];
-    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"一键开启你的个性开关" to:hero];
+    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"默认关闭，手动开启后应用个性开关" to:hero];
     UIStackView *themes = [self card];
     [themes addArrangedSubview:[self label:@"内置主题" size:19 color:UIColor.whiteColor]];
     [themes addArrangedSubview:[self label:@"12 款原创光影 · 点击即可切换" size:12 color:UIColor.lightGrayColor]];
@@ -273,7 +325,7 @@ static UIImage *PSThumbnail(NSString *path) {
 }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.navigationController.navigationBar.tintColor = PSPurple(); if (self.stack) { self.prefs = PSReadPrefs(); [self refresh]; } }
 - (void)refresh {
-    for (NSString *key in self.toggles) { id value = self.prefs[key]; self.toggles[key].on = [value isKindOfClass:NSNumber.class] ? [value boolValue] : YES; }
+    for (NSString *key in self.toggles) { id value = self.prefs[key]; self.toggles[key].on = [value isKindOfClass:NSNumber.class] ? [value boolValue] : [PSDefaults()[key] boolValue]; }
     NSString *theme = [self.prefs[@"theme"] isKindOfClass:NSString.class] ? self.prefs[@"theme"] : @"purple";
     if (![@[@"purple",@"blue",@"red",@"pink",@"green",@"aurora",@"sunset",@"sakura",@"nebula",@"firefly",@"rainbow",@"coral"] containsObject:theme]) theme = @"purple";
     for (UIButton *button in self.themeButtons) {
@@ -313,7 +365,7 @@ static UIImage *PSThumbnail(NSString *path) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"清除全部" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        PSPrefsController *strongSelf = weakSelf; if (!strongSelf) return;
+        PSCardController *strongSelf = weakSelf; if (!strongSelf) return;
         NSMutableDictionary *next = PSReadPrefs(); NSMutableArray *old = [NSMutableArray array]; BOOL changed = NO;
         for (NSString *key in PSAssetKeys()) { strongSelf.tokens[key] = NSUUID.UUID.UUIDString; if (next[key]) { [old addObject:next[key]]; [next removeObjectForKey:key]; changed = YES; } }
         if (!changed || PSWritePrefs(next)) { for (id name in old) PSDeleteAsset(name); strongSelf.prefs = next; [strongSelf refresh]; }
@@ -360,7 +412,7 @@ static UIImage *PSThumbnail(NSString *path) {
                     }
                     NSString *finishedName = name;
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        PSPrefsController *strongSelf = weakSelf;
+                        PSCardController *strongSelf = weakSelf;
                         if (!strongSelf || ![strongSelf.tokens[key] isEqualToString:token]) { PSDeleteAsset(finishedName); return; }
                         if (!finishedName) { [strongSelf refresh]; [strongSelf message:issue ?: @"素材无法导入。请尝试其他图片。"]; return; }
                         id old = PSReadPrefs()[key];

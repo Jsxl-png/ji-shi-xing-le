@@ -89,4 +89,9 @@ for marker in ['dispatch_async(PSLoadQueue', 'PSOpenGlobalReadOnly(PSPreferences
     assert marker in runtime, marker
 ctor = runtime.split('%ctor', 1)[1]
 assert 'PSReadPreferences(' not in ctor and 'PSResolvedImage(' not in ctor
+interface = (root / 'build-support/libsandy.tbd').read_text()
+for marker in ['!tapi-tbd', 'tbd-version: 4', 'arm64-ios', 'arm64e-ios',
+               '@rpath/libsandy.dylib', '_libSandy_applyProfile', '_libSandy_works']:
+    assert marker in interface, marker
+assert 'macos' not in interface and 'simulator' not in interface
 print('PASS: 0.2.0 direct all-settings page, isolated preview, global app filter, read-only sandbox profile, async configuration, native events, smooth CALayer renderer, iOS15 dual-architecture targets. Device interaction NOT tested.')

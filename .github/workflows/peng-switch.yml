@@ -27,14 +27,16 @@ jobs:
           git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
           git clone --depth=1 https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
           cp -R "$RUNNER_TEMP/theos-sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
-      - name: Install pinned libSandy development library
+      - name: Install pinned libSandy public header and SDK link interface
         run: |
           git clone https://github.com/opa334/libSandy.git "$RUNNER_TEMP/libSandy"
           git -C "$RUNNER_TEMP/libSandy" checkout --detach 9c77311172485e92bf0c439391be5a9565c877e4
-          gmake -C "$RUNNER_TEMP/libSandy" FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ONLY_LIBRARY=1 ARCHS="arm64 arm64e" SDKVERSION=16.5
           mkdir -p "$THEOS/lib/iphone/rootless" "$THEOS/include"
-          cp "$RUNNER_TEMP/libSandy/.theos/obj/libsandy.dylib" "$THEOS/lib/iphone/rootless/"
+          # A text-based SDK interface, not a replacement library implementation.
+          # Real device libsandy/sandyd are supplied by the declared package dependency.
+          cp PengSwitch/build-support/libsandy.tbd "$THEOS/lib/iphone/rootless/"
           cp "$RUNNER_TEMP/libSandy/libSandy.h" "$THEOS/include/"
+          python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["THEOS"])/"include/libSandy.h"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="5b1bf6902e5df9d63fd62221f842206afab895b6362f29d5f1e929debc39bc04"'
       - name: Compile and verify rootless package
         working-directory: PengSwitch
         run: |

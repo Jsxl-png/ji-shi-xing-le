@@ -66,7 +66,11 @@ def macho(data, scheme="rootless"):
             require(all(x == '@loader_path/.jbroot/usr/lib/libroothide.dylib' for x in deps if x.endswith('/libroothide.dylib')), 'RootHide library load path')
             if sub & 0xffffff == 2: require(sub & 0x80000000, 'RootHide arm64e must use new ptrauth ABI')
         else:
-            require(not any('.jbroot' in x or x.endswith('/libroothide.dylib') for x in deps+rpaths), 'rootless links RootHide runtime')
+            # Pinned Theos rootless/instance/rules.mk adds these exact v2 RPATHs.
+            # They are rootless relocation search paths, NOT libroothide linkage.
+            rootless_v2 = {'@loader_path/.jbroot/Library/Frameworks', '@loader_path/.jbroot/usr/lib'}
+            require(not any('.jbroot' in x or x.endswith('/libroothide.dylib') for x in deps), 'rootless links RootHide runtime')
+            require(not any(x.endswith('/libroothide.dylib') or ('.jbroot' in x and x not in rootless_v2) for x in rpaths), 'rootless has unapproved RootHide rpath')
         rows.append({'cpu_subtype_raw':sub,'rpaths':rpaths,'architecture':'arm64e' if sub&0xffffff == 2 else 'arm64', 'min_os':'15.0', 'dependencies':deps, '_sections':sections})
     require({r['architecture'] for r in rows} == {'arm64','arm64e'}, 'missing dual architectures')
     return rows

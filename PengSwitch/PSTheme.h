@@ -8,19 +8,39 @@
 #include <math.h>
 
 #import "PSGlobalAccess.h"
+#import "PSVideoThemes.h"
 
 // Header-only API shared by the injected runtime and Preferences preview.
 
 static inline NSArray<NSString *> *PSThemeNames(void) {
-    return @[@"purple", @"blue", @"red", @"pink", @"green", @"aurora", @"sunset", @"sakura", @"nebula", @"firefly", @"rainbow", @"coral", @"sharingan3", @"mangekyo3", @"mangekyo6", @"icecrystal", @"amberpulse", @"mintglass", @"liquid27"];
+    return [@[@"purple", @"blue", @"sharingan3", @"mangekyo3", @"mangekyo6", @"liquid27", @"susanoo", @"nightguy"] arrayByAddingObjectsFromArray:PSVideoThemeNames()];
+}
+// Retained special tracks plus eight video-inspired scenes own vector energy loops.
+static inline NSString *PSTrackMotionKind(NSString *theme) {
+    if ([theme isEqualToString:@"sharingan3"]) return @"chakra";
+    if ([theme isEqualToString:@"mangekyo3"]) return @"triblade";
+    if ([theme isEqualToString:@"mangekyo6"]) return @"electric";
+    if ([theme isEqualToString:@"susanoo"]) return @"spectral";
+    if ([theme isEqualToString:@"nightguy"]) return @"eightgate";
+    if ([theme isEqualToString:@"v_susanoonight"]) return @"video.armor";
+    if ([theme isEqualToString:@"v_crowdove"]) return @"video.birds";
+    if ([theme isEqualToString:@"v_sunmoon"]) return @"video.celestial";
+    if ([theme isEqualToString:@"v_rainbowcloud"]) return @"video.cloud";
+    if ([theme isEqualToString:@"v_sunset"]) return @"video.sunset";
+    if ([theme isEqualToString:@"v_coral"]) return @"video.coral";
+    if ([theme isEqualToString:@"v_nebula"]) return @"video.nebula";
+    if ([theme isEqualToString:@"v_icecrystal"]) return @"video.ice";
+    return nil;
 }
 static inline NSDictionary<NSString *, NSString *> *PSThemeDisplayNames(void) {
-    return @{
-        @"purple":@"写轮风·紫", @"blue":@"写轮风·蓝", @"red":@"写轮风·红", @"pink":@"写轮风·粉", @"green":@"写轮风·绿",
-        @"aurora":@"极光", @"sunset":@"日落", @"sakura":@"樱花", @"nebula":@"星云", @"firefly":@"萤火花园", @"rainbow":@"彩虹云", @"coral":@"荧光珊瑚",
+    NSMutableDictionary *names=[@{
+        @"purple":@"写轮风·紫", @"blue":@"写轮风·蓝",
         @"sharingan3":@"写轮眼·三勾玉", @"mangekyo3":@"万花筒·三刃", @"mangekyo6":@"万花筒·六芒",
-        @"icecrystal":@"冰蓝水晶", @"amberpulse":@"琥珀脉冲", @"mintglass":@"薄荷玻璃", @"liquid27":@"iOS 27 · 液态玻璃"
-    };
+        @"liquid27":@"iOS 27 · 液态玻璃",
+        @"susanoo":@"须佐", @"nightguy":@"夜凯"
+    } mutableCopy];
+    [names addEntriesFromDictionary:PSVideoThemeDisplayNames()];
+    return [names copy];
 }
 static inline NSDictionary *PSReadPreferences(void) {
     return PSReadGlobalPreferences();
@@ -55,6 +75,7 @@ static inline UIColor *PSColor(CGFloat r, CGFloat g, CGFloat b) {
     return [UIColor colorWithRed:r green:g blue:b alpha:1];
 }
 static inline NSArray<UIColor *> *PSPalette(NSString *theme) {
+    if (PSIsVideoTheme(theme)) return PSVideoThemePalette(theme,YES);
     if ([theme isEqualToString:@"blue"]) return @[PSColor(.10,.36,.96), PSColor(.24,.91,1)];
     if ([theme isEqualToString:@"red"]) return @[PSColor(.69,.04,.21), PSColor(1,.43,.30)];
     if ([theme isEqualToString:@"pink"]) return @[PSColor(.77,.15,.62), PSColor(1,.65,.83)];
@@ -73,12 +94,15 @@ static inline NSArray<UIColor *> *PSPalette(NSString *theme) {
     if ([theme isEqualToString:@"amberpulse"]) return @[PSColor(.42,.12,.015), PSColor(1,.68,.12)];
     if ([theme isEqualToString:@"mintglass"]) return @[PSColor(.025,.40,.34), PSColor(.54,.98,.80)];
     if ([theme isEqualToString:@"liquid27"]) return @[PSColor(.10,.72,.36), PSColor(.37,.88,.56)];
+    if ([theme isEqualToString:@"susanoo"]) return @[PSColor(.19,.035,.42), PSColor(.76,.40,1)];
+    if ([theme isEqualToString:@"nightguy"]) return @[PSColor(.56,.025,.035), PSColor(1,.48,.08)];
     return @[PSColor(.38,.16,.83), PSColor(.88,.57,1)];
 }
 
 // Original small vector artwork. No bundled assets or third-party artwork.
 // Track is 51 x 31 pt, thumb is 27 x 27 pt; callers may scale proportionally.
 static inline UIImage *PSThemeImage(NSString *theme, BOOL on, BOOL thumb) {
+    if (PSIsVideoTheme(theme)) return PSVideoThemeImage(theme,on,thumb);
     if (![PSThemeNames() containsObject:theme]) theme = @"purple";
     CGSize size = thumb ? CGSizeMake(27,27) : CGSizeMake(51,31);
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
@@ -100,6 +124,15 @@ static inline UIImage *PSThemeImage(NSString *theme, BOOL on, BOOL thumb) {
         BOOL amberTheme=[theme isEqualToString:@"amberpulse"];
         BOOL mintTheme=[theme isEqualToString:@"mintglass"];
         BOOL liquidTheme=[theme isEqualToString:@"liquid27"];
+        BOOL spectralTheme=[theme isEqualToString:@"susanoo"];
+        BOOL gateTheme=[theme isEqualToString:@"nightguy"];
+        // New tracks keep their own low-light material when switched OFF.
+        if (spectralTheme || gateTheme) {
+            a=thumb ? (on ? PSColor(.98,.94,1) : PSColor(.46,.38,.50)) :
+                (on ? p[0] : (spectralTheme ? PSColor(.075,.035,.12) : PSColor(.15,.035,.025)));
+            b=thumb ? (on ? p[1] : [p[0] colorWithAlphaComponent:.9]) :
+                (on ? p[1] : (spectralTheme ? PSColor(.24,.12,.34) : PSColor(.34,.12,.045)));
+        }
         // New themes retain their material identity in OFF, with subdued light.
         if (iceTheme) {
             a=thumb ? (on ? PSColor(.91,.99,1) : PSColor(.63,.77,.83)) : (on ? p[0] : PSColor(.08,.14,.22));
@@ -121,7 +154,61 @@ static inline UIImage *PSThemeImage(NSString *theme, BOOL on, BOOL thumb) {
         CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)@[(__bridge id)a.CGColor,(__bridge id)b.CGColor], NULL);
         CGContextDrawLinearGradient(c,grad,CGPointZero,CGPointMake(size.width,size.height),0);
         CGGradientRelease(grad); CGColorSpaceRelease(space);
-        if (iceTheme) {
+        if (spectralTheme || gateTheme) {
+            // Original geometric crests and quiet underpainting, not character art.
+            UIColor *ink=thumb ? p[0] : PSColor(.94,.76,1);
+            if (gateTheme) ink=thumb ? PSColor(.43,.035,.025) : PSColor(1,.79,.40);
+            if (thumb) {
+                UIBezierPath *crest=[UIBezierPath bezierPath];
+                if (spectralTheme) {
+                    [crest moveToPoint:CGPointMake(13.5,4)]; [crest addLineToPoint:CGPointMake(22,8)];
+                    [crest addLineToPoint:CGPointMake(20,17)]; [crest addLineToPoint:CGPointMake(13.5,23)];
+                    [crest addLineToPoint:CGPointMake(7,17)]; [crest addLineToPoint:CGPointMake(5,8)]; [crest closePath];
+                    [[ink colorWithAlphaComponent:.16] setFill]; [crest fill];
+                    [ink setStroke]; crest.lineWidth=1.3; [crest stroke];
+                    for (NSInteger i=0;i<3;i++) {
+                        UIBezierPath *rib=[UIBezierPath bezierPath]; CGFloat y=9+i*3.5;
+                        [rib moveToPoint:CGPointMake(8,y)]; [rib addLineToPoint:CGPointMake(13.5,y+3)];
+                        [rib addLineToPoint:CGPointMake(19,y)]; rib.lineWidth=1.1; [rib stroke];
+                    }
+                } else {
+                    [crest moveToPoint:CGPointMake(13.5,3)];
+                    [crest addCurveToPoint:CGPointMake(21,17) controlPoint1:CGPointMake(13,10) controlPoint2:CGPointMake(25,10)];
+                    [crest addCurveToPoint:CGPointMake(7,20) controlPoint1:CGPointMake(21,25) controlPoint2:CGPointMake(11,25)];
+                    [crest addCurveToPoint:CGPointMake(10,10) controlPoint1:CGPointMake(3,15) controlPoint2:CGPointMake(8,10)];
+                    [crest addLineToPoint:CGPointMake(11,16)]; [crest closePath];
+                    [[ink colorWithAlphaComponent:on ? .9 : .7] setFill]; [crest fill];
+                    for (NSInteger i=0;i<8;i++) {
+                        CGFloat u=i*M_PI/4;
+                        UIBezierPath *ray=[UIBezierPath bezierPath];
+                        [ray moveToPoint:CGPointMake(13.5+9.5*cos(u),13.5+9.5*sin(u))];
+                        [ray addLineToPoint:CGPointMake(13.5+11*cos(u),13.5+11*sin(u))];
+                        [ink setStroke]; ray.lineWidth=.9; [ray stroke];
+                    }
+                }
+            } else if (spectralTheme) {
+                for (NSInteger i=0;i<4;i++) {
+                    CGFloat x=9+i*11;
+                    UIBezierPath *rib=[UIBezierPath bezierPath];
+                    [rib moveToPoint:CGPointMake(x,4)];
+                    [rib addCurveToPoint:CGPointMake(x,27) controlPoint1:CGPointMake(x-8,11) controlPoint2:CGPointMake(x-8,20)];
+                    [[ink colorWithAlphaComponent:on ? .30 : .17] setStroke]; rib.lineWidth=1.1; [rib stroke];
+                }
+                UIBezierPath *armor=[UIBezierPath bezierPath];
+                [armor moveToPoint:CGPointMake(4,15.5)]; [armor addLineToPoint:CGPointMake(13,7)];
+                [armor addLineToPoint:CGPointMake(25.5,11)]; [armor addLineToPoint:CGPointMake(38,7)];
+                [armor addLineToPoint:CGPointMake(47,15.5)];
+                [[ink colorWithAlphaComponent:on ? .34 : .19] setStroke]; armor.lineWidth=1; [armor stroke];
+            } else {
+                for (NSInteger i=0;i<3;i++) {
+                    CGFloat y=7+i*8;
+                    UIBezierPath *trail=[UIBezierPath bezierPath];
+                    [trail moveToPoint:CGPointMake(-2,y+3)];
+                    [trail addCurveToPoint:CGPointMake(54,y-2) controlPoint1:CGPointMake(17,y-9) controlPoint2:CGPointMake(35,y+8)];
+                    [[ink colorWithAlphaComponent:on ? .24 : .13] setStroke]; trail.lineWidth=2.4-i*.4; [trail stroke];
+                }
+            }
+        } else if (iceTheme) {
             // Faceted hexagonal ice with a six-armed snow engraving, not petals.
             if (thumb) {
                 CGPoint center=CGPointMake(13.5,13.5);
@@ -438,13 +525,19 @@ static inline UIImage *PSSafeImage(NSString *name) {
 }
 
 // Slot keys: thumbOn / thumbOff / trackOn / trackOff. Invalid assets fall back.
-static inline UIImage *PSResolvedImage(NSDictionary *preferences, BOOL on, BOOL thumb) {
+// Capture provenance during the one existing decode; animation/layout never probe files.
+static inline UIImage *PSResolvedImageWithOrigin(NSDictionary *preferences, BOOL on, BOOL thumb, BOOL *customOrigin) {
     NSString *slot=thumb ? (on ? @"thumbOn" : @"thumbOff") : (on ? @"trackOn" : @"trackOff");
     UIImage *custom=PSSafeImage(preferences[slot]);
+    if (customOrigin) *customOrigin=(custom!=nil);
     if (custom) return custom;
     NSString *theme=PSSelectedTheme(preferences);
     NSString *key=[NSString stringWithFormat:@"vector:%@:%d:%d",theme,on,thumb];
     UIImage *image=[PSImageCache() objectForKey:key];
     if (!image) { image=PSThemeImage(theme,on,thumb); [PSImageCache() setObject:image forKey:key cost:51*31*16]; }
     return image;
+}
+// Backwards-compatible entry point for static menu thumbnails and existing callers.
+static inline UIImage *PSResolvedImage(NSDictionary *preferences, BOOL on, BOOL thumb) {
+    return PSResolvedImageWithOrigin(preferences,on,thumb,NULL);
 }

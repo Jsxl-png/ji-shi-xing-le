@@ -24,7 +24,7 @@ import zlib
 
 ARCHITECTURES = {'rootless': 'iphoneos-arm64', 'roothide': 'iphoneos-arm64e'}
 PACKAGE = 'com.penggg.motionwallpaper'
-VERSION = '0.1.0'
+VERSION = '0.1.1'
 ICON = 'PengMotionWallpaper-icon.png'
 MANIFEST = 'SHA256SUMS'
 SAFE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+~\-]*')
@@ -131,7 +131,7 @@ def read_artifact(directory, scheme):
     debs = [p for p in files if p.suffix == '.deb' and SAFE_NAME.fullmatch(p.name)]
     require(len(debs) == 1 and names == {debs[0].name, ICON, MANIFEST}, 'Unexpected artifact file layout: ' + scheme)
     deb = debs[0]
-    require(deb.name.endswith('_' + ARCHITECTURES[scheme] + '.deb'), 'Architecture-named DEB required: ' + scheme)
+    require(deb.name == f'{PACKAGE}_{VERSION}_{ARCHITECTURES[scheme]}.deb', 'Exact candidate DEB filename required: ' + scheme)
     manifest = directory / MANIFEST
     require(manifest.stat().st_size <= 4096, 'Oversized artifact manifest')
     entries = {}

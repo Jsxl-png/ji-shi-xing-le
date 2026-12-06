@@ -1,6 +1,7 @@
 // Independent SpringBoard runtime, iOS 15 minimum. ARC; UIKit/AVFoundation/QuartzCore/ImageIO.
 // Private adapters are capability + hierarchy checked, not an OS/device whitelist.
 #import "PMShared.h"
+#import "PMDiagnostics.h"
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -13,6 +14,60 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <limits.h>
+#import <errno.h>
+#import <stdio.h>
+#import <pwd.h>
+#import <os/log.h>
+
+// Numeric-only diagnostics. Never publish paths, names, notification content,
+// error descriptions, pointers or media. Snapshots are main-queue owned; dyld
+// initialization publishes only C bootstrap state and never starts UIKit/AV.
+static int PMDiagnosticRequestToken = NOTIFY_TOKEN_INVALID, PMDiagnosticResponseToken = NOTIFY_TOKEN_INVALID;
+static int PMDiagnosticRuntimeToken = NOTIFY_TOKEN_INVALID;
+static int PMDiagnosticSceneTokens[PM_DIAG_SCENE_COUNT];
+static uint64_t PMRuntimeDiagnostic = PM_DIAG_VERSION, PMSceneDiagnostics[PM_DIAG_SCENE_COUNT];
+static NSUInteger PMReloadGeneration;
+static void PMPublishDiagnostics(BOOL respond) {
+    // Reconciliation only updates memory. A request is the sole writer of the
+    // Darwin snapshot; do not mutate a snapshot under an unchanged response nonce.
+    if (!respond || PMDiagnosticRuntimeToken == NOTIFY_TOKEN_INVALID ||
+        PMDiagnosticRequestToken == NOTIFY_TOKEN_INVALID || PMDiagnosticResponseToken == NOTIFY_TOKEN_INVALID) return;
+    for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i)
+        if (PMDiagnosticSceneTokens[i] == NOTIFY_TOKEN_INVALID) return;
+    uint64_t nonce = 0;
+    if (notify_get_state(PMDiagnosticRequestToken, &nonce) != NOTIFY_STATUS_OK || !nonce) return;
+    // Main-queue request callbacks are the sole writer. Claim each nonce BEFORE
+    // any state write, even if a write later fails. Never evict: N -> M -> N must
+    // not publish N again. At the hard limit only diagnostics stop responding;
+    // reconciliation/playback still update memory and are never blocked here.
+    static uint64_t consumed[1024];
+    static NSUInteger consumedCount;
+    for (NSUInteger i = 0; i < consumedCount; ++i)
+        if (consumed[i] == nonce) return;
+    if (consumedCount == sizeof(consumed) / sizeof(consumed[0])) return;
+    consumed[consumedCount++] = nonce;
+    // Invalidate the previous response before publishing. If invalidation fails,
+    // no snapshot state changes; any later failure leaves response zero.
+    if (notify_set_state(PMDiagnosticResponseToken, 0) != NOTIFY_STATUS_OK) return;
+    if (notify_set_state(PMDiagnosticRuntimeToken, PMRuntimeDiagnostic) != NOTIFY_STATUS_OK) return;
+    for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i)
+        if (notify_set_state(PMDiagnosticSceneTokens[i], PMSceneDiagnostics[i]) != NOTIFY_STATUS_OK) return;
+    if (notify_set_state(PMDiagnosticResponseToken, nonce) == NOTIFY_STATUS_OK)
+        notify_post(PM_DIAG_RESPONSE);
+}
+// Auxiliary logs are deduplicated and capped at 128 per process lifetime.
+static void PMDiagnosticLog(unsigned stage, NSInteger scene, int64_t a, int64_t b, int64_t c) {
+    static uint64_t previous[12][7];
+    static unsigned count;
+    if (stage >= 12) return;
+    NSUInteger index = scene >= 0 && scene < 6 ? (NSUInteger)scene : 6;
+    uint64_t fingerprint = ((uint64_t)a * 0x9e3779b1ULL) ^ ((uint64_t)b << 17) ^ ((uint64_t)c << 39) ^ 1;
+    if (__atomic_exchange_n(&previous[stage][index], fingerprint, __ATOMIC_RELAXED) == fingerprint) return;
+    if (__atomic_fetch_add(&count, 1, __ATOMIC_RELAXED) >= 128) return;
+    os_log_with_type(OS_LOG_DEFAULT, OS_LOG_TYPE_DEFAULT,
+        "[PengMotionWallpaper] diagnostic stage=%{public}u scene=%{public}ld a=%{public}lld b=%{public}lld c=%{public}lld",
+        stage, (long)scene, (long long)a, (long long)b, (long long)c);
+}
 #if defined(__cplusplus)
 extern "C" int libSandy_applyProfile(const char *profileName);
 #else
@@ -98,30 +153,50 @@ static BOOL PMVisible(UIView *view) {
     return NO;
 }
 
-// Off-main only. Reject traversal, all symlink components (including root),
-// directories/devices, non-mobile-owned files and oversized untrusted files.
-static BOOL PMValidateFile(NSString *path) {
-    if (!PMPathIsInMediaDirectory(path)) return NO;
+// Off-main only. Ownership belongs to the mobile data principal, NOT to the
+// caller's uid (which is not a portable ownership contract across bootstraps).
+// Failure to resolve that principal remains fail-closed; never accept root or
+// arbitrary callers' files as a fallback.
+static BOOL PMMobileUID(uid_t *uid) {
+    struct passwd entry, *found = NULL;
+    char buffer[4096];
+    if (getpwnam_r("mobile", &entry, buffer, sizeof(buffer), &found) != 0 || !found) return NO;
+    *uid = found->pw_uid; return YES;
+}
+struct PMMediaCheck { unsigned reason; int error; };
+static BOOL PMValidateFile(NSString *path, PMMediaCheck *check = NULL) {
+    PMMediaCheck result = {0, 0};
+    auto reject = [&](unsigned reason, int error = 0) -> BOOL {
+        result.reason = reason; result.error = error; if (check) *check = result; return NO;
+    };
+    if (check) *check = result;
+    if (!PMPathIsInMediaDirectory(path)) return reject(1);
+    uid_t mobile;
+    if (!PMMobileUID(&mobile)) return reject(2);
     char canonical[PATH_MAX], root[PATH_MAX];
-    if (!realpath(PM_MEDIA_DIRECTORY.fileSystemRepresentation, root)) return NO;
-    // /var -> /private/var is Apple's system alias, not an imported-media
-    // symlink. No arbitrary redirected media root is accepted.
+    if (!realpath(PM_MEDIA_DIRECTORY.fileSystemRepresentation, root)) return reject(3, errno);
+    // Only Apple's /var -> /private/var alias, never a jailbreak data rewrite.
     if (strcmp(root, "/var/mobile/Library/PengMotionWallpaper") != 0 &&
-        strcmp(root, "/private/var/mobile/Library/PengMotionWallpaper") != 0) return NO;
+        strcmp(root, "/private/var/mobile/Library/PengMotionWallpaper") != 0) return reject(4);
     NSString *expected = [[NSString stringWithUTF8String:root] stringByAppendingString:
         [path substringFromIndex:PM_MEDIA_DIRECTORY.length]];
-    if (!realpath(path.fileSystemRepresentation, canonical) ||
-        strcmp(canonical, expected.fileSystemRepresentation) != 0) return NO;
+    if (!realpath(path.fileSystemRepresentation, canonical)) return reject(5, errno);
+    if (strcmp(canonical, expected.fileSystemRepresentation) != 0) return reject(6);
     struct stat directory;
-    if (lstat(root, &directory) != 0 || !S_ISDIR(directory.st_mode) || directory.st_uid != getuid() ||
-        (directory.st_mode & S_IWOTH)) return NO;
+    if (lstat(root, &directory) != 0) return reject(7, errno);
+    if (!S_ISDIR(directory.st_mode)) return reject(7);
+    if (directory.st_uid != mobile) return reject(8);
+    if (directory.st_mode & S_IWOTH) return reject(9);
     int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0) return NO;
+    if (fd < 0) return reject(10, errno);
     struct stat info;
-    BOOL valid = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == getuid() &&
-        info.st_size > 0 && info.st_size <= (off_t)1024 * 1024 * 1024;
+    int status = fstat(fd, &info), savedError = status == 0 ? 0 : errno;
     close(fd);
-    return valid;
+    if (status != 0) return reject(11, savedError);
+    if (!S_ISREG(info.st_mode)) return reject(12);
+    if (info.st_uid != mobile) return reject(13);
+    if (info.st_size <= 0 || info.st_size > (off_t)1024 * 1024 * 1024) return reject(14);
+    return YES;
 }
 
 @interface PMSurface : UIView
@@ -144,6 +219,7 @@ static BOOL PMValidateFile(NSString *path) {
         self.userInteractionEnabled = NO;
         self.accessibilityElementsHidden = YES;
         self.backgroundColor = UIColor.clearColor;
+        self.opaque = NO; // A transparent pass-through overlay, never an opaque replacement plane.
         self.clipsToBounds = YES;
         _videoLayer = [AVPlayerLayer playerLayerWithPlayer:nil];
         _videoLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
@@ -541,18 +617,32 @@ static BOOL PMHomeIsFrontmost(void) {
     return [PMObject(front, @"bundleIdentifier") isEqual:@"com.apple.springboard"];
 }
 static void PMRefreshScreen(void) {
-    uint64_t state = 0;
-    BOOL on = NO;
+    uint64_t display = 0, blank = 0;
+    BOOL on = NO, dim = NO, digitizerOff = NO;
     id backlight = PMShared(@"SBBacklightController");
-    if (PMReadBool(backlight, @"screenIsOn", &on) || PMReadBool(backlight, @"isScreenOn", &on)) {
-        PMScreenKnown = YES; PMScreenOn = on;
-    } else if (PMDisplayToken != NOTIFY_TOKEN_INVALID && notify_get_state(PMDisplayToken, &state) == NOTIFY_STATUS_OK) {
-        PMScreenKnown = YES; PMScreenOn = state != 0;
+    BOOL getter = PMReadBool(backlight, @"screenIsOn", &on) || PMReadBool(backlight, @"isScreenOn", &on);
+    BOOL displayRead = PMDisplayToken != NOTIFY_TOKEN_INVALID &&
+        notify_get_state(PMDisplayToken, &display) == NOTIFY_STATUS_OK;
+    if (getter) { PMScreenKnown = YES; PMScreenOn = on; }
+    else if (displayRead && display <= 1) {
+        // 0 remains conservative OFF, not proof that a producer has published.
+        // Unknown non-boolean states must never be promoted to screen-on.
+        PMScreenKnown = YES; PMScreenOn = display == 1;
     } else { PMScreenKnown = NO; PMScreenOn = NO; }
-    BOOL dim = NO, digitizerOff = NO;
-    if ((PMReadBool(backlight, @"screenIsDim", &dim) && dim) ||
-        (PMReadBool(backlight, @"isDigitizerDisabled", &digitizerOff) && digitizerOff)) PMScreenOn = NO;
-    if (PMBlankToken != NOTIFY_TOKEN_INVALID && notify_get_state(PMBlankToken, &state) == NOTIFY_STATUS_OK && state == 1) PMScreenOn = NO;
+    PMReadBool(backlight, @"screenIsDim", &dim);
+    PMReadBool(backlight, @"isDigitizerDisabled", &digitizerOff);
+    BOOL blankRead = PMBlankToken != NOTIFY_TOKEN_INVALID &&
+        notify_get_state(PMBlankToken, &blank) == NOTIFY_STATUS_OK;
+    if (dim || digitizerOff || (blankRead && blank == 1)) PMScreenOn = NO;
+    PMRuntimeDiagnostic &= ~((31ULL << 16) | (1ULL << 21) | (31ULL << 52));
+    PMRuntimeDiagnostic |= (getter ? 1ULL << 52 : 0) | (displayRead ? 1ULL << 53 : 0) |
+        (blankRead ? 1ULL << 54 : 0) | (getter && on ? 1ULL << 55 : 0) |
+        (displayRead && display > 1 ? 1ULL << 56 : 0);
+    PMRuntimeDiagnostic |= (PMScreenKnown ? 1ULL << 16 : 0) | (PMScreenOn ? 1ULL << 17 : 0) |
+        (dim ? 1ULL << 18 : 0) | (digitizerOff ? 1ULL << 19 : 0) |
+        (blankRead && blank == 1 ? 1ULL << 20 : 0) | (PMInterrupted ? 1ULL << 21 : 0);
+    PMDiagnosticLog(5, -1, (getter ? 1 : 0) | (on ? 2 : 0) | (dim ? 4 : 0) |
+        (digitizerOff ? 8 : 0) | (displayRead ? 16 : 0) | (blankRead ? 32 : 0), display, blank);
 }
 static NSInteger PMPriority(NSString *scene) {
     return [@[@"home", @"lock", @"notification", @"notificationOptions", @"notificationClear", @"control"] indexOfObject:scene];
@@ -580,6 +670,8 @@ static void PMReconcile(void) {
     if (!PMReady || PMReconciling || !NSThread.isMainThread) return;
     PMReconciling = YES;
     PMRefreshScreen();
+    PMRuntimeDiagnostic = (PMRuntimeDiagnostic & ~(1ULL << 14)) | (PMBool(PMPreferences[@"Enabled"]) ? 1ULL << 14 : 0);
+    for (NSUInteger i = 0; i < 6; ++i) PMSceneDiagnostics[i] &= (0xffffULL << 24) | 7ULL;
     BOOL active = PMBool(PMPreferences[@"Enabled"]) && PMScreenKnown && PMScreenOn && !PMInterrupted;
     BOOL locked = YES; // Unknown lock manager must never start Home.
     PMReadBool(PMShared(@"SBLockScreenManager"), @"isUILocked", &locked);
@@ -588,13 +680,29 @@ static void PMReconcile(void) {
     BOOL cover = PMLockVisible && PMVisible(PMLockController.viewIfLoaded);
     BOOL home = !controlCover && !cover && !locked && PMHomeVisible && PMHomeIsFrontmost();
     NSMutableArray<PMSlot *> *candidates = [NSMutableArray new];
+    for (NSUInteger i = 0; i < 6; ++i) {
+        NSString *scene = PMScenes()[i];
+        if (PMController(scene)) PMSceneDiagnostics[i] |= 1ULL << 19;
+        if (([scene isEqualToString:@"home"] && PMHomeVisible) ||
+            ([scene isEqualToString:@"lock"] && PMLockVisible) ||
+            ([scene isEqualToString:@"control"] && PMControlVisible)) PMSceneDiagnostics[i] |= 1ULL << 20;
+        if (home) PMSceneDiagnostics[i] |= 1ULL << 21;
+        if (locked) PMSceneDiagnostics[i] |= 1ULL << 22;
+        if (controlCover) PMSceneDiagnostics[i] |= 1ULL << 23;
+    }
     for (UIView *owner in PMHosts.keyEnumerator.allObjects) {
         NSString *scene = [PMHosts objectForKey:owner];
-        if (!active || !PMEnabled(scene) || !PMPath(scene).length || !PMVisible(owner)) continue;
+        NSUInteger index = [PMScenes() indexOfObject:scene];
+        if (index >= 6) continue;
+        PMSceneDiagnostics[index] |= 1ULL << 3;
+        BOOL visible = PMVisible(owner);
+        if (visible) PMSceneDiagnostics[index] |= 1ULL << 4;
+        if (!active || !PMEnabled(scene) || !PMPath(scene).length || !PMFileSignatures[scene] || !visible) continue;
         if ([scene isEqualToString:@"home"] && (!home || owner != PMHomeController.viewIfLoaded)) continue;
         if ([scene isEqualToString:@"lock"] && (!cover || controlCover || owner != PMLockController.viewIfLoaded)) continue;
         if ([scene isEqualToString:@"control"] && (!control || owner != PMControlController.viewIfLoaded)) continue;
         if (!PMIsWallpaperScene(scene) && controlCover) continue;
+        PMSceneDiagnostics[index] |= 1ULL << 5;
         PMSlot *slot = nil;
         for (PMSlot *existing in PMSlots) if (existing.owner == owner && [existing.scene isEqualToString:scene]) { slot = existing; break; }
         if (!slot) {
@@ -616,14 +724,20 @@ static void PMReconcile(void) {
     }];
     NSMutableArray<PMSlot *> *admitted = [NSMutableArray new];
     for (PMSlot *slot in candidates) {
-        if (admitted.count >= 4) break; // At most four simultaneous decoders total.
+        NSUInteger index = [PMScenes() indexOfObject:slot.scene];
+        if (admitted.count >= 4) { PMSceneDiagnostics[index] |= 1ULL << 16; continue; } // Four decoders total.
         if (!slot.surface) {
             if (PMSafetyPass) continue;
             slot.surface = [[PMSurface alloc] initWithFrame:CGRectZero];
             slot.surface.alpha = PMIsWallpaperScene(slot.scene) ? 1.0 : .60;
         }
         BOOL mounted = PMSafetyPass ? PMSafeMounted(slot) : PMMount(slot);
-        if (!mounted) { PMRetire(slot); continue; }
+        if (!mounted) {
+            PMSceneDiagnostics[index] |= 1ULL << 15;
+            PMDiagnosticLog(7, index, 0, PMSafetyPass, 0);
+            PMRetire(slot); continue;
+        }
+        PMSceneDiagnostics[index] |= 1ULL << 6;
         [admitted addObject:slot];
     }
     // Retired owners are muted by dispose before admitting successors.
@@ -658,6 +772,23 @@ static void PMReconcile(void) {
         if (!slot.surface.failed && (player || slot.surface.loading)) needsSafety = YES;
     }
     PMSetTimer(active && needsSafety);
+    for (PMSlot *slot in PMSlots) {
+        NSUInteger index = [PMScenes() indexOfObject:slot.scene];
+        PMSurface *surface = slot.surface;
+        AVQueuePlayer *player = surface.player;
+        PMSceneDiagnostics[index] |= (player ? 1ULL << 7 : 0) |
+            (player && player.status == AVPlayerStatusReadyToPlay ? 1ULL << 8 : 0) |
+            (surface.videoLayer.readyForDisplay ? 1ULL << 9 : 0) |
+            (surface.imageView.image ? 1ULL << 10 : 0) | (surface.loading ? 1ULL << 11 : 0) |
+            (surface.failed ? 1ULL << 12 : 0) | (player.rate > 0 ? 1ULL << 13 : 0) |
+            (slot == audioWinner ? 1ULL << 14 : 0) |
+            (player && player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ? 1ULL << 17 : 0) |
+            (player && player.timeControlStatus == AVPlayerTimeControlStatusPaused ? 1ULL << 18 : 0);
+        PMDiagnosticLog(8, index, player ? player.status : -1, surface.looper ? surface.looper.status : -1,
+            (surface.failed ? 1 : 0) | (surface.loading ? 2 : 0) | (surface.videoLayer.readyForDisplay ? 4 : 0) | (player.rate > 0 ? 8 : 0));
+    }
+    PMDiagnosticLog(6, -1, PMRuntimeDiagnostic & 0x3fffff, PMHosts.count, PMSlots.count);
+    PMPublishDiagnostics(NO);
     PMReconciling = NO;
 }
 static void PMSchedule(void) {
@@ -682,51 +813,98 @@ static void PMForget(UIView *owner) {
     for (PMSlot *slot in PMSlots) if (slot.owner == owner) PMRetire(slot);
     PMSchedule();
 }
-static void PMReload(void) {
+static void PMReloadAttempt(NSUInteger attempt, NSUInteger generation) {
     dispatch_async(PMIO, ^{
-        static dispatch_once_t sandboxOnce;
-        dispatch_once(&sandboxOnce, ^{
-            if (libSandy_applyProfile("PengMotionWallpaper_ReadOnly") != 0)
-                NSLog(@"[PengMotionWallpaper] Read-only sandbox profile unavailable; inaccessible media stays native");
-        });
-        if (!CFPreferencesSynchronize((__bridge CFStringRef)PMPreferenceDomain,
-                                      kCFPreferencesCurrentUser, kCFPreferencesAnyHost)) {
-            NSLog(@"[PengMotionWallpaper] Preference sync failed; retaining last confirmed configuration");
-            return;
+        // libSandy's pinned API is synchronous inside this OFF-MAIN block.
+        // A return of zero only proves tokens were returned, not consumed or
+        // usable. Real opens below remain the authority. A transient daemon /
+        // file-protection failure gets at most four attempts, never a hot poll.
+        static BOOL profileReturnedSuccess;
+        static int profileResult = -1;
+        if (!profileReturnedSuccess || attempt > 0) {
+            profileResult = libSandy_applyProfile("PengMotionWallpaper_ReadOnly");
+            profileReturnedSuccess = profileResult == 0;
         }
-        NSDictionary *raw = CFBridgingRelease(CFPreferencesCopyMultiple(NULL,
-            (__bridge CFStringRef)PMPreferenceDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
-        if (![raw isKindOfClass:NSDictionary.class]) {
-            NSLog(@"[PengMotionWallpaper] Preference read failed; retaining last confirmed configuration");
-            return;
-        }
+        int sandyResult = profileResult;
+        uid_t mobile = 0;
+        BOOL mobileCaller = PMMobileUID(&mobile) && mobile == getuid();
+        BOOL synchronized = CFPreferencesSynchronize((__bridge CFStringRef)PMPreferenceDomain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        NSDictionary *raw = synchronized ? CFBridgingRelease(CFPreferencesCopyMultiple(NULL,
+            (__bridge CFStringRef)PMPreferenceDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)) : nil;
+        BOOL dictionary = [raw isKindOfClass:NSDictionary.class];
+        NSUInteger readError = !synchronized ? 1 : !dictionary ? 2 : 0;
         NSMutableDictionary *result = [PMDefaultPreferences() mutableCopy];
-        if ([raw isKindOfClass:NSDictionary.class]) for (NSString *key in result.allKeys) {
+        if (dictionary) for (NSString *key in result.allKeys) {
             id value = raw[key];
             if ([key hasSuffix:@"Enabled"] && [value isKindOfClass:NSNumber.class]) result[key] = @(PMBool(value));
             else if ([key hasSuffix:@"Volume"]) result[key] = @(PMClampedVolume(value));
             else if ([key hasSuffix:@"VideoPath"] && PMPathIsInMediaDirectory(value)) result[key] = value;
         }
         NSMutableDictionary *signatures = [NSMutableDictionary new];
+        uint64_t sceneStates[6] = {0};
+        BOOL inaccessible = NO;
+        NSUInteger index = 0;
         for (NSString *scene in PMScenes()) {
             NSString *path = result[PMKey(scene, @"VideoPath")];
+            PMMediaCheck check = {0, 0};
             struct stat info;
-            if (path.length && PMValidateFile(path) && stat(path.fileSystemRepresentation, &info) == 0)
+            BOOL valid = path.length && PMValidateFile(path, &check);
+            if (valid && stat(path.fileSystemRepresentation, &info) == 0)
                 signatures[scene] = [NSString stringWithFormat:@"%llu:%llu:%llu:%lld:%ld:%lld:%ld",
                     (unsigned long long)info.st_dev, (unsigned long long)info.st_ino, (unsigned long long)info.st_size,
                     (long long)info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
                     (long long)info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec];
-            else if (path.length) result[PMKey(scene, @"VideoPath")] = @"";
+            else if (valid) { check.reason = 11; check.error = errno; valid = NO; }
+            // Preserve the chosen path in memory; a failed open is NOT a user
+            // deselection. Admission still requires a validated signature.
+            sceneStates[index] = (PMBool(result[PMKey(scene, @"Enabled")]) ? 1ULL : 0) |
+                (path.length ? 2ULL : 0) | (valid ? 4ULL : 0) |
+                ((uint64_t)check.reason << 24) | ((uint64_t)(check.error & 255) << 32);
+            if (path.length && !valid) inaccessible = YES;
+            PMDiagnosticLog(4, index, check.reason, check.error, valid);
+            ++index;
         }
+        NSArray *states = @[@(sceneStates[0]), @(sceneStates[1]), @(sceneStates[2]),
+                            @(sceneStates[3]), @(sceneStates[4]), @(sceneStates[5])];
+        BOOL retry = readError != 0 || (dictionary && raw.count == 0) || inaccessible;
+        PMDiagnosticLog(2, -1, sandyResult, getuid(), mobileCaller);
+        PMDiagnosticLog(3, -1, readError, dictionary ? raw.count : -1, attempt + 1);
         dispatch_async(dispatch_get_main_queue(), ^{
-            for (PMSlot *slot in PMSlots)
-                if (slot.surface.failed || ![PMFileSignatures[slot.scene] isEqual:signatures[slot.scene]]) [slot.surface dispose];
-            PMFileSignatures = [signatures copy];
-            PMPreferences = [result copy]; PMAudioAllowed = YES;
-            // Same path + unchanged inode/timestamps retain the existing player.
-            PMReconcile();
+            if (generation != PMReloadGeneration) return; // Never publish a stale read.
+            uint64_t clear = (3ULL << 12) | (1ULL << 15) | (1ULL << 22) | (1ULL << 23) | (255ULL << 24);
+            PMRuntimeDiagnostic &= ~clear;
+            PMRuntimeDiagnostic |= (synchronized ? 1ULL << 12 : 0) | (dictionary ? 1ULL << 13 : 0) |
+                (dictionary && raw.count == 0 ? 1ULL << 15 : 0) |
+                (sandyResult == 0 ? 1ULL << 22 : 0) | (mobileCaller ? 1ULL << 23 : 0) |
+                ((uint64_t)(attempt + 1) << 24) | ((uint64_t)readError << 28);
+            if (!readError) {
+                for (PMSlot *slot in PMSlots)
+                    if (slot.surface.failed || ![PMFileSignatures[slot.scene] isEqual:signatures[slot.scene]]) [slot.surface dispose];
+                PMFileSignatures = [signatures copy];
+                PMPreferences = [result copy]; PMAudioAllowed = YES;
+                PMRuntimeDiagnostic &= ~((63ULL << 32) | (63ULL << 40) | (63ULL << 46));
+                for (NSUInteger i = 0; i < 6; ++i) {
+                    PMSceneDiagnostics[i] = [states[i] unsignedLongLongValue];
+                    if (PMSceneDiagnostics[i] & 1) PMRuntimeDiagnostic |= 1ULL << (32 + i);
+                    if (PMSceneDiagnostics[i] & 2) PMRuntimeDiagnostic |= 1ULL << (40 + i);
+                    if (PMSceneDiagnostics[i] & 4) PMRuntimeDiagnostic |= 1ULL << (46 + i);
+                }
+                PMReconcile();
+            }
+            PMPublishDiagnostics(NO);
+            if (retry && attempt < 3) {
+                const unsigned delays[] = {1, 3, 8};
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delays[attempt] * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                    if (generation == PMReloadGeneration) PMReloadAttempt(attempt + 1, generation);
+                });
+            }
         });
     });
+}
+static void PMReload(void) {
+    if (!PMReady || !NSThread.isMainThread) return;
+    PMReloadAttempt(0, ++PMReloadGeneration);
 }
 
 // Hooks are installed only on evidence-backed concrete classes, after launch.
@@ -941,14 +1119,20 @@ static void PMStart(void) {
     // Do not read UIKit state or allocate AV players in a dyld constructor.
     static BOOL starting;
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ PMStart(); }); return; }
+    PMRuntimeDiagnostic |= 1ULL << 10;
+    PMPublishDiagnostics(NO);
     if (starting || PMReady) return;
     starting = YES;
+    PMDiagnosticLog(1, -1, 1, 0, 0);
     dispatch_async(dispatch_get_main_queue(), ^{
         PMIO = dispatch_queue_create("com.penggg.motionwallpaper.media", DISPATCH_QUEUE_SERIAL);
         PMPreferences = PMDefaultPreferences();
         PMSlots = [NSMutableArray new];
         PMHosts = [NSMapTable weakToStrongObjectsMapTable];
         PMReady = YES;
+        PMRuntimeDiagnostic |= 1ULL << 11;
+        PMDiagnosticLog(1, -1, 2, 0, 0);
+        PMPublishDiagnostics(NO);
         PMHookObject(NSClassFromString(@"SpringBoard"), @"frontDisplayDidChange:", ^(id owner) {
             (void)owner; PMReconcile(); PMSchedule();
         });
@@ -1013,11 +1197,38 @@ static void PMStart(void) {
     });
 }
 
-// Constructor does ONLY C/ObjC-runtime hook setup. No UIApplication/UIView,
-// UIScreen, AVAudioSession, file I/O or dispatch-to-main startup from dyld.
+// C local-notification callback: startup still requires a real UIKit lifecycle
+// notification; registration itself neither messages UIKit nor queues startup.
+static void PMLaunchNotification(CFNotificationCenterRef center, void *observer,
+    CFStringRef name, const void *object, CFDictionaryRef info) {
+    (void)center; (void)observer; (void)name; (void)object; (void)info;
+    PMStart();
+}
+// Constructor installs C/runtime hooks and C notification observers only.
+// No ObjC messages, UIKit/AV calls, file reads or queued startup from dyld.
 __attribute__((constructor)) static void PMInitialize(void) {
     const char *process = getprogname();
     if (!process || strcmp(process, "SpringBoard") != 0) return;
+    PMRuntimeDiagnostic |= 1ULL << 8;
+    if (notify_register_check(PM_DIAG_RUNTIME, &PMDiagnosticRuntimeToken) != NOTIFY_STATUS_OK)
+        PMDiagnosticRuntimeToken = NOTIFY_TOKEN_INVALID;
+    if (notify_register_check(PM_DIAG_RESPONSE, &PMDiagnosticResponseToken) != NOTIFY_STATUS_OK)
+        PMDiagnosticResponseToken = NOTIFY_TOKEN_INVALID;
+    for (unsigned i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
+        char name[96];
+        snprintf(name, sizeof(name), PM_DIAG_SCENE_PREFIX "%u", i);
+        PMDiagnosticSceneTokens[i] = NOTIFY_TOKEN_INVALID;
+        if (notify_register_check(name, &PMDiagnosticSceneTokens[i]) != NOTIFY_STATUS_OK)
+            PMDiagnosticSceneTokens[i] = NOTIFY_TOKEN_INVALID;
+    }
+    if (notify_register_dispatch(PM_DIAG_REQUEST, &PMDiagnosticRequestToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token; PMPublishDiagnostics(YES); // Cached state only, never start/load/reconcile.
+    }) != NOTIFY_STATUS_OK) PMDiagnosticRequestToken = NOTIFY_TOKEN_INVALID;
+    // Public lifecycle fallback, registered via the C local notification center.
+    CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), NULL, PMLaunchNotification,
+        CFSTR("UIApplicationDidFinishLaunchingNotification"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), NULL, PMLaunchNotification,
+        CFSTR("UIApplicationDidBecomeActiveNotification"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     Class cls = objc_getClass("SpringBoard");
     SEL launch = sel_registerName("applicationDidFinishLaunching:");
     Method method = cls ? class_getInstanceMethod(cls, launch) : NULL;
@@ -1031,6 +1242,7 @@ __attribute__((constructor)) static void PMInitialize(void) {
                 ((void (*)(id, SEL, id))originalLaunch)(owner, launch, application); PMStart();
             });
             MSHookMessageEx(cls, launch, replacement, &originalLaunch);
+            PMRuntimeDiagnostic |= 1ULL << 9;
         }
     }
     SEL active = sel_registerName("applicationDidBecomeActive:");
@@ -1045,6 +1257,9 @@ __attribute__((constructor)) static void PMInitialize(void) {
                 ((void (*)(id, SEL, id))originalActive)(owner, active, application); PMStart();
             });
             MSHookMessageEx(cls, active, replacement, &originalActive);
+            PMRuntimeDiagnostic |= 1ULL << 9;
         }
     }
+    PMDiagnosticLog(0, -1, (PMRuntimeDiagnostic >> 9) & 1, 1, 0);
+    PMPublishDiagnostics(NO);
 }

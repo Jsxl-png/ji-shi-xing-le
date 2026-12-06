@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from prepare_publication import ASSETS, REPOSITORY, prepare
 import publish_release as publisher
 
-TAG='peng-motionwallpaper-build-2'; SHA='a'*40
+TAG='peng-motionwallpaper-build-3'; SHA='a'*40
 class FakeGitHub:
     """Stateful HTTP/gh boundary: by-tag GET cannot see a draft. No real gh runs."""
     def __init__(self,root):
@@ -89,7 +89,10 @@ class PublicationTests(unittest.TestCase):
         p=self.root/ASSETS[0]; data=p.read_bytes(); p.unlink(); target=pathlib.Path(self.tmp.name)/'link-target'; target.write_bytes(data); p.symlink_to(target)
         with self.assertRaises(ValueError): prepare(self.root,TAG,SHA)
     def test_wrong_tag_or_commit(self):
-        for tag,sha in (('peng-switch-build-42',SHA),(TAG,'main'),('peng-motionwallpaper-build-0',SHA)):
+        for tag,sha in (('peng-switch-build-42',SHA),(TAG,'main'),('peng-motionwallpaper-build-0',SHA),
+                        ('peng-motionwallpaper-build-1',SHA),('peng-motionwallpaper-build-2',SHA),
+                        (TAG,'9986a3449d09c0ac2a777a786c2886a2ca6ab806'),
+                        (TAG,'19b4193d2191346fc389a87b447323c178e629fa')):
             with self.assertRaises(ValueError): prepare(self.root,tag,sha)
     def test_wrong_repository_cannot_call_gh(self):
         with patch.object(publisher,'gh') as mocked, self.assertRaises(ValueError): publisher.publish(self.root,TAG,SHA,'other/repo',self.manifest)

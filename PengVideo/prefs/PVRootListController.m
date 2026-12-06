@@ -2,6 +2,8 @@
 #import <Preferences/PSSpecifier.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
+#import <ImageIO/ImageIO.h>
+#import <fcntl.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <sys/stat.h>
@@ -17,7 +19,16 @@ static NSString * const PVErrorDomain = @"com.penggg.lockvideo.import";
 static NSDictionary *PVDefaults(void) {
     return @{@"enabled": @YES, @"lockEnabled": @YES, @"homeEnabled": @YES, @"controlEnabled": @YES,
              @"lockVolume": @0.0f, @"homeVolume": @0.0f, @"controlVolume": @0.0f,
-             @"lockPath": @"", @"homePath": @"", @"controlPath": @""};
+             @"lockSoundEnabled": @NO, @"homeSoundEnabled": @NO, @"controlSoundEnabled": @NO,
+             @"lockPath": @"", @"homePath": @"", @"controlPath": @"",
+             @"notificationEnabled": @NO, @"notificationVideoPath": @"",
+             @"notificationSoundEnabled": @NO, @"notificationVolume": @0.0f,
+             @"notificationOptionsEnabled": @NO, @"notificationOptionsVideoPath": @"",
+             @"notificationOptionsSoundEnabled": @NO, @"notificationOptionsVolume": @0.0f,
+             @"notificationClearEnabled": @NO, @"notificationClearVideoPath": @"",
+             @"notificationClearSoundEnabled": @NO, @"notificationClearVolume": @0.0f,
+             @"settingsEnabled": @NO, @"settingsVideoPath": @"",
+             @"settingsSoundEnabled": @NO, @"settingsVolume": @0.0f};
 }
 
 static NSError *PVError(NSString *message) {
@@ -25,8 +36,27 @@ static NSError *PVError(NSString *message) {
                           userInfo:@{NSLocalizedDescriptionKey: message ?: @"操作失败"}];
 }
 
-static NSArray<NSString *> *PVSlots(void) { return @[@"lock", @"home", @"control"]; }
-static NSString *PVPathKey(NSString *slot) { return [slot stringByAppendingString:@"Path"]; }
+static NSArray<NSString *> *PVSlots(void) { return @[@"lock", @"home", @"control", @"notification", @"notificationOptions", @"notificationClear", @"settings"]; }
+static NSString *PVPathKey(NSString *slot) {
+    // Keep the three original path keys unchanged; all new scenes use VideoPath.
+    return [slot stringByAppendingString:([@[@"lock", @"home", @"control"] containsObject:slot] ? @"Path" : @"VideoPath")];
+}
+static NSString *PVSceneTitle(NSString *slot) {
+    return @{@"lock": @"锁屏", @"home": @"主屏幕", @"control": @"控制中心",
+             @"notification": @"消息背景", @"notificationOptions": @"选项背景", @"notificationClear": @"清除背景（暂不可用）",
+             @"settings": @"整个设置 App（实验）"}[slot] ?: @"视频";
+}
+static NSString *PVSceneIdentifier(NSString *slot) {
+    return [slot stringByReplacingCharactersInRange:NSMakeRange(0, 1)
+        withString:[[slot substringToIndex:1] uppercaseString]];
+}
+static float PVSceneVolume(NSDictionary *values, NSString *slot) {
+    id number = values[[slot stringByAppendingString:@"Volume"]];
+    float volume = [number isKindOfClass:NSNumber.class] ? [number floatValue] : 0;
+    id sound = values[[slot stringByAppendingString:@"SoundEnabled"]];
+    return [sound isKindOfClass:NSNumber.class] && [sound boolValue] && isfinite(volume)
+        ? fmaxf(0, fminf(1, volume)) : 0;
+}
 static NSString *PVLibraryKey(NSString *slot) { return [slot stringByAppendingString:@"Library"]; }
 
 static NSString *PVLibraryPath(id value) {
@@ -62,6 +92,47 @@ static NSString *PVVideoName(id value, NSString *path) {
     return name.length > 160 ? [name substringToIndex:160] : name;
 }
 
+// Provider URLs are untrusted: copy only an actual regular file, never a symlink,
+// directory, network URL or an existing staging destination. Called off main.
+static BOOL PVCopyProviderMovie(NSURL *source, NSString *destination, NSError **error) {
+    if (!source.isFileURL) { if (error) *error = PVError(@"相册未提供本地视频文件。"); return NO; }
+    int input = open(source.path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    struct stat info;
+    if (input < 0 || fstat(input, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) {
+        if (input >= 0) close(input);
+        if (error) *error = PVError(@"相册视频不是可安全读取的普通文件。");
+        return NO;
+    }
+    int output = open(destination.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (output < 0) {
+        int code = errno; close(input);
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
+        return NO;
+    }
+    BOOL ok = YES; int code = 0; char buffer[65536];
+    for (;;) {
+        ssize_t count = read(input, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) { ok = NO; code = errno; break; }
+        if (!count) break;
+        ssize_t offset = 0;
+        while (offset < count) {
+            ssize_t written = write(output, buffer + offset, (size_t)(count - offset));
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) { ok = NO; code = written < 0 ? errno : EIO; break; }
+            offset += written;
+        }
+        if (!ok) break;
+    }
+    close(input);
+    if (close(output) != 0 && ok) { ok = NO; code = errno; }
+    if (!ok) {
+        unlink(destination.fileSystemRepresentation);
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
+    }
+    return ok;
+}
+
 // A damaged/unreadable plist must not be silently overwritten with defaults.
 static NSMutableDictionary *PVLoadPreferences(NSError **error) {
     NSMutableDictionary *values = [PVDefaults() mutableCopy];
@@ -75,6 +146,13 @@ static NSMutableDictionary *PVLoadPreferences(NSError **error) {
             return nil;
         }
         [values addEntriesFromDictionary:disk];
+        // Pre-0.3 users with a nonzero volume must not be silently muted.
+        for (NSString *scene in @[@"lock", @"home", @"control"]) {
+            NSString *soundKey = [scene stringByAppendingString:@"SoundEnabled"];
+            id oldVolume = disk[[scene stringByAppendingString:@"Volume"]];
+            if (!disk[soundKey] && [oldVolume isKindOfClass:NSNumber.class])
+                values[soundKey] = @([oldVolume floatValue] > 0);
+        }
         // Before explicit clearing, older builds may rely on the conventional filename.
         for (NSString *slot in PVSlots()) {
             NSString *key = PVPathKey(slot);
@@ -142,13 +220,8 @@ static NSArray<NSDictionary *> *PVReadLibrary(NSString *slot, NSError **error) {
     @synchronized ([PVRootListController class]) {
         NSDictionary *values = PVLoadPreferences(error);
         if (!values) return @[];
-        NSArray *entries = PVLibrary(values, slot);
-        if (![entries isEqual:values[PVLibraryKey(slot)]] &&
-            (entries.count || values[PVLibraryKey(slot)])) {
-            PVWritePreferences(@{PVLibraryKey(slot): entries,
-                PVPathKey(slot): values[PVPathKey(slot)]}, error);
-        }
-        return entries;
+        // Read normalization is non-destructive. Persist only on an explicit edit/import.
+        return PVLibrary(values, slot);
     }
 }
 
@@ -286,10 +359,57 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 }
 @end
 
+@interface PVVideoCell : UITableViewCell
+@property (nonatomic, copy) NSString *videoPath;
+@end
+@implementation PVVideoCell
+@end
+
+// Cover decoding and legacy frame extraction never run on Settings' main thread.
+static void PVLoadThumbnail(NSString *path, void (^completion)(UIImage *)) {
+    static NSCache *cache;
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new]; cache.totalCostLimit = 8 * 1024 * 1024;
+        queue = dispatch_queue_create("com.penggg.lockvideo.thumbnails", DISPATCH_QUEUE_SERIAL);
+    });
+    UIImage *cached = [cache objectForKey:path];
+    if (cached) { completion(cached); return; }
+    dispatch_async(queue, ^{
+        @autoreleasepool {
+            UIImage *image = nil;
+            NSURL *posterURL = [NSURL fileURLWithPath:[path stringByAppendingString:@".poster.jpg"]];
+            CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)posterURL, NULL);
+            CGImageRef frame = source ? CGImageSourceCreateThumbnailAtIndex(source, 0,
+                (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                    (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                    (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @120}) : NULL;
+            if (source) CFRelease(source);
+            if (!frame && PVVideoReadable(path)) {
+                AVAssetImageGenerator *generator = [[AVAssetImageGenerator alloc] initWithAsset:
+                    [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil]];
+                generator.maximumSize = CGSizeMake(120, 120);
+                generator.appliesPreferredTrackTransform = YES;
+                frame = [generator copyCGImageAtTime:kCMTimeZero actualTime:NULL error:NULL];
+            }
+            if (frame) {
+                image = [UIImage imageWithCGImage:frame];
+                [cache setObject:image forKey:path cost:CGImageGetBytesPerRow(frame) * CGImageGetHeight(frame)];
+                CGImageRelease(frame);
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(image); });
+        }
+    });
+}
+
 @interface PVVideoLibraryController : UITableViewController
 - (instancetype)initWithSlot:(NSString *)slot;
 @property (nonatomic, copy) NSString *slot;
 @property (nonatomic, copy) NSArray<NSDictionary *> *entries;
+@property (nonatomic, copy) NSString *activePath;
+@property (nonatomic, copy) NSSet<NSString *> *readablePaths;
+@property (nonatomic) BOOL busy;
 @end
 
 @implementation PVVideoLibraryController
@@ -300,7 +420,7 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = [@{@"lock": @"锁屏视频库", @"home": @"主屏幕视频库", @"control": @"控制中心视频库"} objectForKey:self.slot];
+    self.title = [PVSceneTitle(self.slot) stringByAppendingString:@"视频库"];
     self.navigationItem.rightBarButtonItem = self.editButtonItem;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 68;
@@ -322,17 +442,29 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)reloadLibrary {
-    NSError *error = nil;
-    self.entries = PVReadLibrary(self.slot, &error);
-    [self.tableView reloadData];
-    self.navigationItem.rightBarButtonItem.enabled = self.entries.count > 0;
-    UILabel *empty = [UILabel new];
-    empty.text = @"暂无视频\n返回上一页从相册添加视频";
-    empty.numberOfLines = 0;
-    empty.textAlignment = NSTextAlignmentCenter;
-    empty.textColor = UIColor.secondaryLabelColor;
-    self.tableView.backgroundView = self.entries.count ? nil : empty;
-    [self showLibraryError:error];
+    self.busy = YES;
+    self.tableView.userInteractionEnabled = NO;
+    self.navigationItem.rightBarButtonItem.enabled = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSArray *entries = PVReadLibrary(self.slot, &error);
+        NSString *active = PVLibraryPath(PVReadPreferences()[PVPathKey(self.slot)]);
+        NSMutableSet *readable = [NSMutableSet set];
+        for (NSDictionary *entry in entries)
+            if (PVVideoReadable(entry[@"path"])) [readable addObject:entry[@"path"]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.entries = entries; self.activePath = active; self.readablePaths = readable;
+            self.busy = NO; self.tableView.userInteractionEnabled = YES;
+            [self.tableView reloadData];
+            self.navigationItem.rightBarButtonItem.enabled = self.entries.count > 0;
+            UILabel *empty = [UILabel new];
+            empty.text = @"暂无视频\n返回上一页从相册添加视频";
+            empty.numberOfLines = 0; empty.textAlignment = NSTextAlignmentCenter;
+            empty.textColor = UIColor.secondaryLabelColor;
+            self.tableView.backgroundView = self.entries.count ? nil : empty;
+            [self showLibraryError:error];
+        });
+    });
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView; (void)section;
@@ -343,11 +475,30 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
     return @"点击名称切换当前视频；点击右侧预览不会切换。左滑或点编辑可删除单个视频。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"video"];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"video"];
+    PVVideoCell *cell = [tableView dequeueReusableCellWithIdentifier:@"video"];
+    if (!cell) cell = [[PVVideoCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"video"];
     NSDictionary *entry = self.entries[indexPath.row];
-    BOOL selected = [PVReadPreferences()[PVPathKey(self.slot)] isEqual:entry[@"path"]];
-    BOOL readable = PVVideoReadable(entry[@"path"]);
+    NSString *path = entry[@"path"];
+    cell.videoPath = path;
+    BOOL selected = [self.activePath isEqual:path];
+    BOOL readable = [self.readablePaths containsObject:path];
+    cell.imageView.image = [UIImage systemImageNamed:@"film"];
+    cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
+    cell.imageView.clipsToBounds = YES;
+    __weak PVVideoCell *weakCell = cell;
+    PVLoadThumbnail(path, ^(UIImage *image) {
+        PVVideoCell *current = weakCell;
+        if (image && [current.videoPath isEqual:path]) {
+            // Fix the thumbnail canvas size so UIKit's standard cell stays compact.
+            UIGraphicsBeginImageContextWithOptions(CGSizeMake(48, 60), YES, 0);
+            [UIColor.secondarySystemGroupedBackgroundColor setFill]; UIRectFill(CGRectMake(0, 0, 48, 60));
+            CGFloat scale = MAX(48 / image.size.width, 60 / image.size.height);
+            CGSize size = CGSizeMake(image.size.width * scale, image.size.height * scale);
+            [image drawInRect:CGRectMake((48-size.width)/2, (60-size.height)/2, size.width, size.height)];
+            current.imageView.image = UIGraphicsGetImageFromCurrentImageContext();
+            UIGraphicsEndImageContext(); [current setNeedsLayout];
+        }
+    });
     cell.textLabel.text = entry[@"name"];
     cell.textLabel.numberOfLines = 2;
     cell.detailTextLabel.text = [NSString stringWithFormat:@"%@%@", selected ? @"✓ 正在使用" : @"点击使用此视频",
@@ -367,11 +518,16 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.presentedViewController || indexPath.row >= (NSInteger)self.entries.count) return;
-    NSError *error = nil;
-    PVSelectVideo(self.slot, self.entries[indexPath.row][@"path"], &error);
-    [self reloadLibrary];
-    [self showLibraryError:error];
+    if (self.busy || self.presentedViewController || indexPath.row >= (NSInteger)self.entries.count) return;
+    NSString *path = self.entries[indexPath.row][@"path"];
+    self.busy = YES; self.tableView.userInteractionEnabled = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        PVSelectVideo(self.slot, path, &error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self reloadLibrary]; [self showLibraryError:error];
+        });
+    });
 }
 - (void)previewEntry:(UIButton *)sender {
     if (self.presentedViewController || sender.tag < 0 || sender.tag >= (NSInteger)self.entries.count) return;
@@ -379,6 +535,7 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
     if (!PVVideoReadable(path)) { [self showLibraryError:PVError(@"视频不存在或不可读。")]; return; }
     PVPreviewController *preview = [PVPreviewController new];
     preview.player = [AVPlayer playerWithURL:[NSURL fileURLWithPath:path]];
+    preview.player.volume = PVSceneVolume(PVReadPreferences(), self.slot);
     preview.showsPlaybackControls = YES;
     preview.allowsPictureInPicturePlayback = NO;
     preview.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -401,10 +558,14 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
     [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
-        NSError *error = nil;
-        PVDeleteVideo(strongSelf.slot, entry[@"path"], &error);
-        [strongSelf reloadLibrary];
-        [strongSelf showLibraryError:error];
+        strongSelf.busy = YES; strongSelf.tableView.userInteractionEnabled = NO;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *error = nil;
+            PVDeleteVideo(strongSelf.slot, entry[@"path"], &error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [strongSelf reloadLibrary]; [strongSelf showLibraryError:error];
+            });
+        });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -429,20 +590,23 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 - (NSArray *)specifiers {
     if (!_specifiers) {
         _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+        // No proven Clear-button runtime adapter: retain values/library, but do
+        // not offer ineffective playback controls or mutate stored preferences.
+        for (PSSpecifier *specifier in _specifiers) {
+            NSString *key = [specifier propertyForKey:@"key"];
+            if (key && [@[@"notificationClearEnabled", @"notificationClearSoundEnabled", @"notificationClearVolume"] containsObject:key])
+                [specifier setProperty:@NO forKey:@"enabled"];
+        }
         self.title = @"鹏的锁屏视频";
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"画廊"
+            style:UIBarButtonItemStylePlain target:self action:@selector(showGallery)];
     }
     return _specifiers;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    NSError *migrationError = nil;
-    for (NSString *slot in PVSlots()) {
-        PVReadLibrary(slot, &migrationError);
-        if (migrationError) break;
-    }
     [self refreshImportUI];
-    if (migrationError) [self showError:migrationError];
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -484,23 +648,33 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 
 - (void)refreshImportUI {
     if (!_specifiers) return;
-    for (NSString *identifier in @[@"importLock", @"clearLock", @"libraryLock", @"importHome", @"clearHome", @"libraryHome", @"importControl", @"clearControl", @"libraryControl"]) {
-        PSSpecifier *specifier = [self specifierForID:identifier];
-        [specifier setProperty:@(self.operationID == nil) forKey:@"enabled"];
-        [self reloadSpecifier:specifier];
+    for (NSString *slot in PVSlots()) {
+        for (NSString *action in @[@"import", @"clear", @"library"]) {
+            PSSpecifier *specifier = [self specifierForID:[action stringByAppendingString:PVSceneIdentifier(slot)]];
+            if (!specifier) continue;
+            [specifier setProperty:@(self.operationID == nil) forKey:@"enabled"];
+            [self reloadSpecifier:specifier];
+        }
     }
+    self.navigationItem.rightBarButtonItem.enabled = self.operationID == nil;
     NSDictionary *preferences = PVReadPreferences();
-    for (NSString *slot in @[@"lock", @"home", @"control"]) {
-        NSString *capitalized = [slot capitalizedString];
+    for (NSString *slot in PVSlots()) {
+        NSString *capitalized = PVSceneIdentifier(slot);
         PSSpecifier *preview = [self specifierForID:[@"preview" stringByAppendingString:capitalized]];
-        NSString *path = preferences[[slot stringByAppendingString:@"Path"]];
+        NSString *path = preferences[PVPathKey(slot)];
         BOOL available = PVVideoReadable(path);
         [preview setProperty:@(self.operationID == nil && available) forKey:@"enabled"];
         [self reloadSpecifier:preview];
         PSSpecifier *group = [self specifierForID:[slot stringByAppendingString:@"Group"]];
         [group setProperty:slot forKey:@"slot"];
         NSString *status = [self videoStatusForSpecifier:group];
-        [group setProperty:[status stringByAppendingString:@"。视频音量独立调节，仍受系统媒体音量与静音模式影响。"] forKey:@"footerText"];
+        NSString *purpose = @{@"notification": @"通知卡片背景。", @"notificationOptions": @"通知侧滑操作按钮背景。",
+            @"notificationClear": @"暂不可用，保留系统原生背景。未实现可靠的清除按钮适配；已有视频库及导入、预览、删除功能仍可使用。",
+            @"settings": @"实验功能：面向整个 iOS 设置 App 的标准列表页面，不仅此插件页面；未知特殊页及不支持的页面安全跳过，不保证所有页面生效。保留文字及原生交互，可能影响可读性与续航。"}[slot] ?: @"";
+        NSString *footer = [slot isEqualToString:@"notificationClear"]
+            ? [NSString stringWithFormat:@"%@%@。", purpose, status]
+            : [NSString stringWithFormat:@"%@%@。声音关闭时静音；开启声音后按本场景音量播放，仍受系统媒体音量影响。", purpose, status];
+        [group setProperty:footer forKey:@"footerText"];
         [self reloadSpecifier:group];
     }
     self.navigationItem.prompt = self.operationID ? @"正在导入，请勿退出设置" : nil;
@@ -532,6 +706,41 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 - (void)showHomeLibrary { [self showLibraryForSlot:@"home"]; }
 - (void)showControlLibrary { [self showLibraryForSlot:@"control"]; }
 
+- (void)importNotificationVideo { [self beginImportForSlot:@"notification"]; }
+- (void)importNotificationOptionsVideo { [self beginImportForSlot:@"notificationOptions"]; }
+- (void)importNotificationClearVideo { [self beginImportForSlot:@"notificationClear"]; }
+- (void)clearNotificationVideo { [self confirmClearSlot:@"notification"]; }
+- (void)clearNotificationOptionsVideo { [self confirmClearSlot:@"notificationOptions"]; }
+- (void)clearNotificationClearVideo { [self confirmClearSlot:@"notificationClear"]; }
+- (void)previewNotificationVideo { [self previewVideoForSlot:@"notification"]; }
+- (void)previewNotificationOptionsVideo { [self previewVideoForSlot:@"notificationOptions"]; }
+- (void)previewNotificationClearVideo { [self previewVideoForSlot:@"notificationClear"]; }
+- (void)showNotificationLibrary { [self showLibraryForSlot:@"notification"]; }
+- (void)showNotificationOptionsLibrary { [self showLibraryForSlot:@"notificationOptions"]; }
+- (void)showNotificationClearLibrary { [self showLibraryForSlot:@"notificationClear"]; }
+
+- (void)importSettingsVideo { [self beginImportForSlot:@"settings"]; }
+- (void)clearSettingsVideo { [self confirmClearSlot:@"settings"]; }
+- (void)previewSettingsVideo { [self previewVideoForSlot:@"settings"]; }
+- (void)showSettingsLibrary { [self showLibraryForSlot:@"settings"]; }
+
+- (void)showGallery {
+    if (self.operationID || self.presentedViewController) return;
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"视频画廊"
+        message:@"选择场景，管理独立视频库" preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *slot in PVSlots()) {
+        [menu addAction:[UIAlertAction actionWithTitle:PVSceneTitle(slot) style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                [self dismissViewControllerAnimated:YES completion:^{
+                    [self.navigationController pushViewController:[[PVVideoLibraryController alloc] initWithSlot:slot] animated:YES];
+                }];
+            }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
 - (void)showLibraryForSlot:(NSString *)slot {
     if (self.operationID || self.presentedViewController) return;
     [self.navigationController pushViewController:[[PVVideoLibraryController alloc] initWithSlot:slot] animated:YES];
@@ -540,13 +749,14 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 - (void)previewVideoForSlot:(NSString *)slot {
     if (self.operationID || self.presentedViewController) return;
     NSDictionary *preferences = PVReadPreferences();
-    NSString *path = preferences[[slot stringByAppendingString:@"Path"]];
+    NSString *path = preferences[PVPathKey(slot)];
     if (!PVVideoReadable(path)) {
         [self showError:PVError(@"请先导入对应视频，再点查看视频。")];
         return;
     }
     PVPreviewController *preview = [PVPreviewController new];
     preview.player = [AVPlayer playerWithURL:[NSURL fileURLWithPath:path]];
+    preview.player.volume = PVSceneVolume(preferences, slot);
     preview.showsPlaybackControls = YES;
     preview.allowsPictureInPicturePlayback = NO;
     preview.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -607,9 +817,15 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
                 directoryError = PVError(@"视频目录不是普通目录，无法安全导入。");
             }
             if (made) made = [manager setAttributes:attributes ofItemAtPath:PVVideoDirectory error:&directoryError];
-            if (made) made = [manager createDirectoryAtPath:stage withIntermediateDirectories:NO
-                attributes:@{NSFilePosixPermissions: @0700, NSFileProtectionKey: NSFileProtectionNone}
-                error:&directoryError];
+            if (made && mkdir(stage.fileSystemRepresentation, 0700) != 0) {
+                made = NO;
+                directoryError = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+            }
+            if (made) {
+                made = [manager setAttributes:@{NSFileProtectionKey: NSFileProtectionNone}
+                    ofItemAtPath:stage error:&directoryError];
+                if (!made) rmdir(stage.fileSystemRepresentation); // Only the new empty directory.
+            }
             if (!made) {
                 dispatch_async(dispatch_get_main_queue(), ^{ [self finishImport:token error:directoryError]; });
                 return;
@@ -631,7 +847,7 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
                         // This is an input-only container name, never the final MP4.
                         stagedURL = [NSURL fileURLWithPath:[stage stringByAppendingPathComponent:
                             [@"source" stringByAppendingPathExtension:extension]]];
-                        if (![manager copyItemAtURL:url toURL:stagedURL error:&copyError]) stagedURL = nil;
+                        if (!PVCopyProviderMovie(url, stagedURL.path, &copyError)) stagedURL = nil;
                     }
                     if (!stagedURL) {
                         NSError *failure = copyError ?: PVError(@"无法读取视频；请确认 iCloud 视频已下载，且设备有足够空间。");
@@ -672,7 +888,9 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
         session.shouldOptimizeForNetworkUse = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![self.operationID isEqualToString:token]) {
-                [[NSFileManager defaultManager] removeItemAtPath:stage error:NULL];
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    [[NSFileManager defaultManager] removeItemAtPath:stage error:NULL];
+                });
                 return;
             }
             self.providerProgress = nil;
@@ -723,7 +941,16 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
         NSDictionary *attributes = @{NSFilePosixPermissions: @0644, NSFileProtectionKey: NSFileProtectionNone};
         NSString *stagedPoster = [url.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"converted.poster.jpg"];
         BOOL installedVideo = NO, installedPoster = NO;
-        BOOL ok = [fm setAttributes:attributes ofItemAtPath:url.path error:&error];
+        struct stat rootInfo, stageInfo, videoInfo;
+        NSString *stage = url.path.stringByDeletingLastPathComponent;
+        NSString *expectedStage = [PVVideoDirectory stringByAppendingPathComponent:[@".Import-" stringByAppendingString:token]];
+        BOOL ok = [PVSlots() containsObject:slot] && [[NSUUID alloc] initWithUUIDString:token] &&
+            [stage isEqualToString:expectedStage] &&
+            lstat(PVVideoDirectory.fileSystemRepresentation, &rootInfo) == 0 && S_ISDIR(rootInfo.st_mode) &&
+            lstat(stage.fileSystemRepresentation, &stageInfo) == 0 && S_ISDIR(stageInfo.st_mode) &&
+            lstat(url.path.fileSystemRepresentation, &videoInfo) == 0 && S_ISREG(videoInfo.st_mode);
+        if (!ok) error = PVError(@"导入目录或视频路径发生变化，已停止保存。");
+        if (ok) ok = [fm setAttributes:attributes ofItemAtPath:url.path error:&error];
         if (ok) ok = PVCreatePoster(url, stagedPoster, &error);
         // moveItem refuses to overwrite an existing destination. Stage both
         // files first, and roll back only files this operation actually moved.
@@ -780,8 +1007,7 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
 
 - (void)confirmClearSlot:(NSString *)slot {
     if (self.operationID || self.presentedViewController) return;
-    NSDictionary *titles = @{@"lock": @"清空锁屏视频库？", @"home": @"清空主屏幕视频库？", @"control": @"清空控制中心视频库？"};
-    NSString *title = titles[slot] ?: @"清空视频库？";
+    NSString *title = [NSString stringWithFormat:@"清空%@视频库？", PVSceneTitle(slot)];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
         message:@"将移除本场景所有已保存视频并停止播放。只删除插件管理的副本，不会删除相册原件或旧版外部路径文件。若只删除一个视频，请到视频库中操作。"
         preferredStyle:UIAlertControllerStyleAlert];
@@ -790,6 +1016,11 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
     [alert addAction:[UIAlertAction actionWithTitle:@"清除" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || strongSelf.operationID) return;
+        NSString *token = NSUUID.UUID.UUIDString;
+        strongSelf.operationID = token; strongSelf.importSlot = slot;
+        strongSelf.busyStatus = @"正在清空…";
+        [strongSelf refreshImportUI];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
         BOOL ok = NO;
         @synchronized ([PVRootListController class]) {
@@ -808,8 +1039,10 @@ static void PVFindExportSession(AVAsset *asset, NSArray<NSString *> *presets, NS
                 }
             }
         }
-        [strongSelf refreshImportUI];
-        if (!ok) [strongSelf showError:error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [strongSelf finishImport:token error:ok ? nil : (error ?: PVError(@"清空未完成。"))];
+        });
+        });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }

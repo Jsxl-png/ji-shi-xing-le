@@ -1,5 +1,5 @@
 name: Build Peng Dynamic Switch Dual Native
-# 0.2.2 / build5: only ordinary rootless + native RootHide, iOS 15.0–17.0.
+# 0.2.3 / build6: only ordinary rootless + native RootHide, iOS 15.0–17.0.
 # Both variants contain real arm64 + arm64e Mach-O; neither is a converted DEB.
 # Archive gate fix: accept the real dpkg '.' directory root, never files/links or duplicate aliases.
 
@@ -54,6 +54,8 @@ jobs:
           test "$(git -C "$THEOS" rev-parse HEAD)" = "$THEOS_COMMIT"
           git -C "$THEOS" submodule sync --recursive
           git -C "$THEOS" submodule update --init --recursive --jobs 4
+          # The submodule shell must expand its own $sha1, not this parent shell.
+          # shellcheck disable=SC2016
           git -C "$THEOS" submodule foreach --recursive 'test "$(git rev-parse HEAD)" = "$sha1"'
           git -C "$THEOS" submodule status --recursive
           SDK_SOURCE="$RUNNER_TEMP/theos-sdks"
@@ -122,7 +124,7 @@ jobs:
           mkdir -p "$OUT"
           cp "$DEB" "$OUT/"
           cp "$RUNNER_TEMP/PengSwitch-icon.png" "$OUT/PengSwitch-icon.png"
-          (cd "$OUT" && shasum -a 256 *.deb PengSwitch-icon.png > SHA256SUMS)
+          (cd "$OUT" && shasum -a 256 -- *.deb PengSwitch-icon.png > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: PengSwitch-${{ matrix.scheme }}
@@ -170,11 +172,11 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/PengSwitch-release-notes.md" <<'NOTES'
-          作者：鹏gg。PengSwitch 0.2.2 / build5，普通 rootless 与原生 RootHide 两包齐备后统一发行；均由独立干净源码原生编译，不是重命名或转换包。
+          作者：鹏gg。PengSwitch 0.2.3 / build6，普通 rootless 与原生 RootHide 两包齐备后统一发行；均由独立干净源码原生编译，不是重命名或转换包。
 
           商店与系统设置统一为原创紫色开关头像；512×512 商店 PNG 随本次 Release 公开，两个 DEB 的 Icon 字段指向同一固定 tag 的同一个 HTTPS 资源；设置含 1×/2×/3× 图标。
 
-          共 19 款内置主题，新增冰蓝水晶（icecrystal）、琥珀脉冲（amberpulse）、薄荷玻璃（mintglass）和 iOS27 液态玻璃风格原创仿制（liquid27，非系统控件移植、不含真实背景折射）。点击当前主题打开原生悬浮菜单；开关预览与主题左右并排，四路素材两列排列。
+          共 16 款内置主题：按 0.2.2 原编号删除第 3–12、16、17、18 款，保留原紫、蓝、三款写轮眼、液态玻璃及须佐、夜凯，另追加视频参考的原创「须佐与夜凯·联动」「鸦影与白羽」「日月星珠」「彩虹云·流动」「日落·流动」「荧光珊瑚·流动」「星云·流动」「冰晶·流动」。冰晶参考仅单态，另一态为原创补全；不上传私密参考录屏或抽帧。原第 13/14/15 款拇指画法不变，轨道增加动态；新款使用独立拇指旋转及状态配套的轨道动画。关闭持续动态、退后台或减弱动态效果时恢复静态，有效自定义素材优先。顶部深紫四角星配原创文案，名称/作者/版本号居中放在页面底部。液态玻璃为原创仿制，不含系统移植或实时背景折射。保留原生悬浮菜单、横向预览主题卡及两列素材。
 
           ON/OFF 拇指独立 60%–180% 调节、默认 100%、5% 一档、分别恢复 100%；兼容旧 thumbScale 配置，拖动只实时预览，结束后保存。只改视觉拇指，不改轨道及原生点击区域，最大直径 48.6pt，宿主视图仍可能裁剪。保留全局标准 UISwitch、平滑过渡、单页设置、旋转速度与四路 PNG/JPEG/GIF。
 
@@ -187,4 +189,4 @@ jobs:
           shopt -s nullglob
           assets=(release/*.deb release/PengSwitch-icon.png release/SHA256SUMS)
           if (( ${#assets[@]} != 4 )); then echo 'Incomplete release asset set' >&2; exit 1; fi
-          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.2 · 双原生测试构建 ${GITHUB_RUN_NUMBER}" --notes-file "$RUNNER_TEMP/PengSwitch-release-notes.md"
+          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.3 · 双原生测试构建 ${GITHUB_RUN_NUMBER}" --notes-file "$RUNNER_TEMP/PengSwitch-release-notes.md"

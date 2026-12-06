@@ -1,4 +1,5 @@
 name: Build Peng Lock Video Dual Native
+# Native rootless v2 RPATHs follow the pinned Theos module; no binary conversion.
 'on':
   push:
     branches: [main]

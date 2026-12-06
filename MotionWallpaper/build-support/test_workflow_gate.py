@@ -21,7 +21,7 @@ class GateTests(unittest.TestCase):
   b=self.wf.split('\n  build:\n',1)[1].split('\n  validate-dual:\n',1)[0]
   gen=b.index('python3 build-support/prepare_icons.py');self.assertLess(gen,b.index('python3 -m unittest -v test_verify.py'));self.assertLess(gen,b.index('gmake package'))
  def test_fixed_candidate_tag_not_run_number(self):
-  self.assertIn('RELEASE_TAG: peng-motionwallpaper-build-2',self.wf)
+  self.assertIn('RELEASE_TAG: peng-motionwallpaper-build-3',self.wf)
   self.assertNotIn('github.run_number',self.wf)
  def test_all_required_suites_explicit_in_both_modes(self):
   b=self.wf.split('\n  build:\n',1)[1].split('\n  validate-dual:\n',1)[0]

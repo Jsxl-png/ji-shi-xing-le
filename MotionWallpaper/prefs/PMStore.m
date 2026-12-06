@@ -72,26 +72,46 @@ static BOOL PMUnlinkOwned(NSString *path) {
         ok = unlinkat(directory,path.lastPathComponent.fileSystemRepresentation,0) == 0;
     close(directory); return ok;
 }
-static NSMutableDictionary *PMLoad(NSError **error) {
-    NSMutableDictionary *values = [PMDefaults() mutableCopy];
+// Validate an existing legacy backing file without treating it as the live
+// preferences source: a fixed pathname need not name the effective CF domain.
+static BOOL PMValidateBackingFile(NSError **error) {
     struct stat st;
     if (lstat(PMPlist.fileSystemRepresentation,&st) != 0) {
-        if (errno == ENOENT) return values;
-        if (error) *error = PMError(@"无法读取设置文件。"); return nil;
+        if (errno == ENOENT) return YES;
+        if (error) *error = PMError(@"无法检查设置文件，请检查权限。"); return NO;
     }
     if (!S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) {
-        if (error) *error = PMError(@"设置文件不是普通文件，已停止读写。"); return nil;
+        if (error) *error = PMError(@"设置文件不是普通文件，已停止读写。"); return NO;
     }
     NSData *data = [NSData dataWithContentsOfFile:PMPlist options:0 error:error];
-    if (!data) return nil;
+    if (!data) return NO;
     id disk = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:error];
     if (![disk isKindOfClass:NSDictionary.class]) {
-        if (error && !*error) *error = PMError(@"设置文件已损坏，未覆盖原文件。请备份后修复。"); return nil;
+        if (error && !*error) *error = PMError(@"设置文件已损坏，未覆盖原文件。请备份后修复。"); return NO;
     }
-    [values addEntriesFromDictionary:disk];
+    return YES;
+}
+static NSDictionary *PMCopyStoredPreferences(NSError **error) {
+    CFStringRef domain = CFSTR("com.penggg.motionwallpaper");
+    // Every read and write uses this exact app/user/host tuple, as does runtime.
+    if (!CFPreferencesSynchronize(domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost)) {
+        if (error) *error = PMError(@"无法同步读取设置。未把读取失败当成默认关闭，请稍后重试。"); return nil;
+    }
+    id stored = CFBridgingRelease(CFPreferencesCopyMultiple(NULL,domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost));
+    if (![stored isKindOfClass:NSDictionary.class]) {
+        if (error) *error = PMError(@"无法回读设置服务，未覆盖已有配置。"); return nil;
+    }
+    return stored;
+}
+static NSMutableDictionary *PMLoad(NSError **error) {
+    if (!PMValidateBackingFile(error)) return nil;
+    NSDictionary *stored = PMCopyStoredPreferences(error); if (!stored) return nil;
+    NSDictionary *defaults = PMDefaults();
+    NSMutableDictionary *values = [defaults mutableCopy];
+    [values addEntriesFromDictionary:stored];
     // Normalize only our exact keys; unknown keys are preserved, never migrated.
-    for (NSString *key in PMDefaults()) {
-        id fallback = PMDefaults()[key], value = values[key];
+    for (NSString *key in defaults) {
+        id fallback = defaults[key], value = values[key];
         if (![value isKindOfClass:[fallback class]] &&
             !([fallback isKindOfClass:NSNumber.class] && [value isKindOfClass:NSNumber.class]) &&
             !([fallback isKindOfClass:NSString.class] && [value isKindOfClass:NSString.class]) &&
@@ -114,20 +134,30 @@ static NSSet<NSString *> *PMReferences(NSDictionary *values) {
 + (NSDictionary *)read:(NSError **)error { @synchronized(self) { return [PMLoad(error) copy]; } }
 + (BOOL)write:(NSDictionary *)changes error:(NSError **)error {
     @synchronized(self) {
-        NSMutableDictionary *values = PMLoad(error); if (!values) return NO;
-        // One CFPreferences transaction keeps cfprefsd and the runtime's CF reads
-        // coherent. Do not bypass the daemon by rewriting its plist directly.
+        if (!PMValidateBackingFile(error)) return NO;
+        NSDictionary *before = PMCopyStoredPreferences(error); if (!before) return NO;
+        // One daemon transaction, followed by an exact read-back. A successful
+        // synchronize alone is not proof that all requested values were saved.
         CFStringRef domain = CFSTR("com.penggg.motionwallpaper");
         CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes,NULL,domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-        if (!CFPreferencesSynchronize(domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost)) {
+        BOOL synchronized = CFPreferencesSynchronize(domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+        NSDictionary *saved = synchronized ? PMCopyStoredPreferences(NULL) : nil;
+        BOOL verified = saved != nil;
+        for (NSString *key in changes) if (![saved[key] isEqual:changes[key]]) verified = NO;
+        if (!verified) {
             NSMutableDictionary *restore = [NSMutableDictionary dictionary];
             NSMutableArray *remove = [NSMutableArray array];
             for (NSString *key in changes) {
-                if (values[key]) restore[key] = values[key]; else [remove addObject:key];
+                if (before[key]) restore[key] = before[key]; else [remove addObject:key];
             }
             CFPreferencesSetMultiple((__bridge CFDictionaryRef)restore,(__bridge CFArrayRef)remove,domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-            CFPreferencesSynchronize(domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-            if (error) *error = PMError(@"设置同步失败，已尝试恢复原配置。请检查权限后重试。");
+            BOOL rolledBack = CFPreferencesSynchronize(domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+            NSDictionary *restored = rolledBack ? PMCopyStoredPreferences(NULL) : nil;
+            rolledBack = restored != nil;
+            for (NSString *key in changes) {
+                if (before[key] ? ![restored[key] isEqual:before[key]] : restored[key] != nil) rolledBack = NO;
+            }
+            if (error) *error = PMError(rolledBack ? @"设置未能完整保存，已恢复原配置。请检查权限后重试。" : @"设置保存和恢复未能确认。请保留视频文件，不要反复导入；重新打开设置检查。");
             return NO;
         }
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -177,7 +207,13 @@ static NSSet<NSString *> *PMReferences(NSDictionary *values) {
         NSMutableDictionary *changes = [@{PMKey(scene,@"Library"):kept} mutableCopy];
         if ([paths containsObject:values[PMKey(scene,@"VideoPath")]]) changes[PMKey(scene,@"VideoPath")] = @"";
         if (![self write:changes error:error]) return NO;
-        [values addEntriesFromDictionary:changes];
+        // Reference decisions use a fresh, verified live-domain snapshot, never
+        // the pre-commit view or the legacy plist. Failure preserves disk data.
+        values = PMLoad(error); if (!values) return NO;
+        for (NSString *key in changes) if (![values[key] isEqual:changes[key]]) {
+            if (error) *error = PMError(@"素材库发生变化，已保留磁盘文件，请刷新后重试。");
+            return NO;
+        }
         NSSet *referenced = PMReferences(values);
         BOOL ok = YES;
         for (NSString *path in paths) {
@@ -242,17 +278,15 @@ static NSSet<NSString *> *PMReferences(NSDictionary *values) {
                 if (!safeName.length) safeName = @"导入的视频";
                 if (safeName.length > 160) safeName = [safeName substringToIndex:160];
                 [list addObject:@{@"path":path,@"name":safeName}];
-                [self write:@{PMKey(scene,@"Library"):list, PMKey(scene,@"VideoPath"):path} error:&commitError];
+                BOOL committed = [self write:@{PMKey(scene,@"Library"):list, PMKey(scene,@"VideoPath"):path} error:&commitError];
+                if (!committed && !commitError) commitError = PMError(@"视频已复制，但导入记录未能保存。请检查权限后重试。");
+            } else if (!commitError) {
+                commitError = PMError(@"视频已复制，但无法读取原设置，未报告导入成功。");
             }
         }
-        if (commitError) {
-            // A failed daemon sync/rollback is uncertain: never delete a file
-            // while the persisted configuration may still reference it.
-            @synchronized(self) {
-                NSDictionary *current = PMLoad(NULL);
-                if (current && ![PMReferences(current) containsObject:path]) PMUnlinkOwned(path);
-            }
-        }
+        // Commit/rollback may be uncertain even if a later local read omits
+        // the path. Preserve this owned copy for diagnosis/recovery; never
+        // delete potentially referenced media on a failed preference write.
         finish(commitError);
     }];
 }

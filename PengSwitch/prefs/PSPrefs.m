@@ -15,7 +15,6 @@
 
 static NSString * const PSPrefsPath = @"/var/mobile/Library/Preferences/com.penggg.dynamicswitch.plist";
 static NSString * const PSAssetsPath = @"/var/mobile/Library/Application Support/PengSwitch";
-static const NSUInteger PSMaxBytes = 16 * 1024 * 1024;
 static UIColor *PSPurple(void) { return [UIColor colorWithRed:.66 green:.43 blue:1 alpha:1]; }
 static UIColor *PSCardColor(void) { return [UIColor colorWithRed:.105 green:.085 blue:.16 alpha:1]; }
 // Text-free artwork behind original copy; no reference assets or custom fonts.
@@ -112,6 +111,12 @@ static BOOL PSSafeName(id value) {
     if (![@[@"gif",@"png",@"jpg",@"jpeg"] containsObject:name.pathExtension.lowercaseString]) return NO;
     return [[NSUUID alloc] initWithUUIDString:name.stringByDeletingPathExtension] != nil;
 }
+// Private staging is UUID.import, never HEIC/JPEG bytes disguised as a PNG asset.
+static BOOL PSImportName(id value) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *name = value;
+    return [name.lastPathComponent isEqualToString:name] && [name.pathExtension isEqualToString:@"import"] && [[NSUUID alloc] initWithUUIDString:name.stringByDeletingPathExtension] != nil;
+}
 static NSString *PSAssetPath(id name) {
     if (!PSSafeName(name) || !PSAssetDirectory()) return nil;
     NSString *path = [PSAssetsPath stringByAppendingPathComponent:name];
@@ -136,91 +141,154 @@ static int PSOpenAssets(void) {
 }
 static NSData *PSAssetData(NSString *path) {
     NSString *name = path.lastPathComponent;
-    if (!PSSafeName(name)) return nil;
+    if (!PSSafeName(name) && !PSImportName(name)) return nil;
     int dir = PSOpenAssets(); if (dir < 0) return nil;
     int fd = openat(dir, name.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     close(dir); if (fd < 0) return nil;
-    struct stat st; NSMutableData *data = nil;
-    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= (off_t)PSMaxBytes) {
-        data = [NSMutableData dataWithLength:(NSUInteger)st.st_size]; size_t offset = 0;
-        while (offset < data.length) { ssize_t n = read(fd, (uint8_t *)data.mutableBytes + offset, data.length - offset); if (n <= 0) break; offset += (size_t)n; }
-        if (offset != data.length) data = nil;
-    }
+    NSData *data = PSReadBoundedAssetFD(fd);
     close(fd); return data;
 }
 static void PSDeleteAsset(id name) {
-    if (!PSSafeName(name)) return;
+    if (!PSSafeName(name) && !PSImportName(name)) return;
     int dir = PSOpenAssets(); if (dir < 0) return;
     struct stat st;
     if (!fstatat(dir, [name fileSystemRepresentation], &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode)) unlinkat(dir, [name fileSystemRepresentation], 0);
     close(dir);
 }
 static BOOL PSFinalizeAsset(NSString *old, NSString *name) {
-    if (!PSSafeName(old) || !PSSafeName(name)) return NO;
+    if (!PSImportName(old) || !PSSafeName(name)) return NO;
     int dir = PSOpenAssets(); if (dir < 0) return NO;
-    // linkat never overwrites an existing file. The UUID becomes visible atomically.
-    BOOL ok = linkat(dir, old.fileSystemRepresentation, dir, name.fileSystemRepresentation, 0) == 0;
-    if (ok) { unlinkat(dir, old.fileSystemRepresentation, 0); fsync(dir); }
-    close(dir); return ok;
+    int fd = openat(dir, old.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    struct stat before, linked;
+    BOOL ok = fd >= 0 && !fstat(fd, &before) && S_ISREG(before.st_mode);
+    // linkat never overwrites. Verify the published inode, not just a raced path.
+    if (ok) ok = linkat(dir, old.fileSystemRepresentation, dir, name.fileSystemRepresentation, 0) == 0;
+    BOOL published = ok;
+    if (ok) ok = !fstatat(dir, name.fileSystemRepresentation, &linked, AT_SYMLINK_NOFOLLOW) && S_ISREG(linked.st_mode) && linked.st_dev == before.st_dev && linked.st_ino == before.st_ino && linked.st_size == before.st_size;
+    if (ok) ok = unlinkat(dir, old.fileSystemRepresentation, 0) == 0 && fsync(dir) == 0;
+    if (!ok && published) unlinkat(dir, name.fileSystemRepresentation, 0);
+    if (fd >= 0) close(fd); close(dir); return ok;
 }
-// Copy provider temporary representations while their callback is alive. Never edit a Photos original.
+// Copy at most 35MiB while the provider URL is alive; classify immutable bytes later.
 static NSString *PSCopyRepresentation(NSURL *url, NSString **reason) {
     if (!url.isFileURL || !PSAssetDirectory()) { *reason = @"素材目录不可用，请检查目录权限。"; return nil; }
     int input = open(url.path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-    struct stat st;
-    if (input < 0) { *reason = @"无法读取所选图片。"; return nil; }
-    if (fstat(input, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (off_t)PSMaxBytes) {
-        close(input); *reason = @"请选择不超过 16 MiB 的有效图片或 GIF。"; return nil;
+    struct stat st, after;
+    if (input < 0) { *reason = @"无法读取所选 PNG / JPEG / HEIC / GIF。"; return nil; }
+    if (fstat(input, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (off_t)PSAssetGIFMaxBytes) {
+        close(input); *reason = @"请选择有效素材：GIF 每个最多 35 MiB；PNG / JPEG / HEIC 输入最多 16 MiB。"; return nil;
     }
-    NSString *name = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"];
+    NSString *name = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"import"];
     int directory = PSOpenAssets();
-    int output = directory < 0 ? -1 : openat(directory, name.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    int output = directory < 0 ? -1 : openat(directory, name.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (output < 0) { if (directory >= 0) close(directory); close(input); *reason = @"无法创建素材文件。"; return nil; }
-    BOOL ok = YES; NSUInteger total = 0; char buffer[32768]; ssize_t count;
-    while ((count = read(input, buffer, sizeof(buffer))) > 0) {
+    BOOL ok = YES; NSUInteger total = 0; char buffer[32768];
+    while (total < (NSUInteger)st.st_size) {
+        size_t remaining = (NSUInteger)st.st_size - total;
+        ssize_t count = read(input, buffer, MIN(sizeof(buffer), remaining));
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { ok = NO; break; }
         total += (NSUInteger)count;
-        if (total > PSMaxBytes) { ok = NO; break; }
+        if (total > PSAssetGIFMaxBytes) { ok = NO; break; }
         ssize_t offset = 0;
-        while (offset < count) { ssize_t n = write(output, buffer + offset, (size_t)(count - offset)); if (n <= 0) { ok = NO; break; } offset += n; }
+        while (offset < count) {
+            ssize_t n = write(output, buffer + offset, (size_t)(count - offset));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { ok = NO; break; } offset += n;
+        }
         if (!ok) break;
     }
-    if (count < 0 || total == 0 || fsync(output)) ok = NO;
-    close(input); close(output);
+    char extra; ssize_t tail;
+    do { tail = read(input, &extra, 1); } while (tail < 0 && errno == EINTR);
+    if (tail != 0 || total != (NSUInteger)st.st_size || fstat(input, &after) || !PSAssetFileUnchanged(&st, &after) || fsync(output)) ok = NO;
+    close(input); if (close(output)) ok = NO;
     if (!ok) unlinkat(directory, name.fileSystemRepresentation, 0);
     close(directory);
-    if (!ok) { *reason = @"复制失败或图片超过 16 MiB。"; return nil; }
+    if (!ok) { *reason = @"复制失败或素材在读取时改变；原有素材已保留。GIF 上限 35 MiB，静态输入 16 MiB。"; return nil; }
     return name;
 }
-// Preflight encoded metadata before decoding: 120 frames, 4096 px edge, 16M/frame, 96M total.
-static BOOL PSInspectImage(NSString *path, NSString **reason, BOOL *isGIF) {
-    NSData *encoded = PSAssetData(path);
-    CGImageSourceRef source = encoded ? CGImageSourceCreateWithData((__bridge CFDataRef)encoded, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO}) : NULL;
-    if (!source) { *reason = @"这不是可识别的图片。"; return NO; }
-    CFStringRef type = CGImageSourceGetType(source);
-    BOOL supported = type && (CFEqual(type, CFSTR("public.png")) || CFEqual(type, CFSTR("public.jpeg")) || CFEqual(type, CFSTR("com.compuserve.gif")));
-    if (!supported) { CFRelease(source); *reason = @"目前仅支持 PNG、JPEG、GIF，请将 HEIC 等其他格式转换后导入。"; return NO; }
-    *isGIF = CFEqual(type, (__bridge CFStringRef)UTTypeGIF.identifier);
-    size_t count = CGImageSourceGetCount(source); BOOL valid = count > 0 && count <= 120;
-    double pixels = 0; size_t decodedBytes = 0;
-    for (size_t i = 0; valid && i < count; i++) {
-        NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, i, NULL));
-        id w = props[(id)kCGImagePropertyPixelWidth], h = props[(id)kCGImagePropertyPixelHeight];
-        if (![w isKindOfClass:NSNumber.class] || ![h isKindOfClass:NSNumber.class]) { valid = NO; break; }
-        double width = [w doubleValue], height = [h doubleValue];
-        double area = width * height; pixels += area;
-        valid = isfinite(width) && isfinite(height) && isfinite(area) && width >= 1 && height >= 1 && width <= 4096 && height <= 4096 && floor(width) == width && floor(height) == height && area <= 16000000 && pixels <= 96000000;
-        if (!valid) break;
-        // Match runtime's 160px thumbnail / 12MiB cumulative decode budget on ALL frames.
+// Preflight ALL metadata first, then validate every <=160px frame against 12MiB.
+static BOOL PSInspectImage(CGImageSourceRef source, NSUInteger length, NSString **reason, size_t *decodedBytes) {
+    if (!PSAssetMetadataOK(source, length, NO)) { *reason = @"素材格式、字节或元数据预算不合格；GIF 最多 35 MiB / 120 帧，PNG / JPEG 最多 16 MiB，边长 4096、单帧 1600 万 / 总计 9600 万像素。"; return NO; }
+    for (size_t i = 0; i < CGImageSourceGetCount(source); i++) {
         CGImageRef test = CGImageSourceCreateThumbnailAtIndex(source, i, (__bridge CFDictionaryRef)@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES, (id)kCGImageSourceCreateThumbnailWithTransform:@YES, (id)kCGImageSourceThumbnailMaxPixelSize:@160, (id)kCGImageSourceShouldCacheImmediately:@YES});
-        if (!test) { valid = NO; break; }
-        size_t row = CGImageGetBytesPerRow(test), heightPx = CGImageGetHeight(test);
-        if (heightPx && row > (12 * 1024 * 1024 - decodedBytes) / heightPx) valid = NO;
-        else decodedBytes += row * heightPx;
-        CGImageRelease(test);
+        BOOL valid = PSAssetAccumulateDecoded(test, 160, decodedBytes);
+        if (test) CGImageRelease(test);
+        if (!valid) { *reason = @"素材损坏或缩略解码超出 12 MiB 安全预算；原有素材已保留。"; return NO; }
     }
-    CFRelease(source);
-    if (!valid) *reason = @"图片超出安全预算或已损坏：最多 120 帧、边长 4096、单帧 1600 万 / 总计 9600 万像素。";
-    return valid;
+    return YES;
+}
+// Write the validated snapshot, not a possibly changed staging path. Failed writes vanish.
+static NSString *PSWriteImportData(NSData *data, NSString **reason) {
+    if (!data.length || data.length > PSAssetGIFMaxBytes) { *reason = @"规范化输出超过字节预算。"; return nil; }
+    NSString *name = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"import"];
+    int dir = PSOpenAssets();
+    int fd = dir < 0 ? -1 : openat(dir, name.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { if (dir >= 0) close(dir); *reason = @"无法保存规范化素材；原有素材已保留。"; return nil; }
+    size_t offset = 0; BOOL ok = YES;
+    while (offset < data.length) {
+        ssize_t n = write(fd, (const uint8_t *)data.bytes + offset, data.length - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { ok = NO; break; } offset += (size_t)n;
+    }
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size != (off_t)data.length || fchmod(fd, 0644) || fsync(fd)) ok = NO;
+    if (close(fd)) ok = NO;
+    if (!ok) unlinkat(dir, name.fileSystemRepresentation, 0);
+    close(dir);
+    if (!ok) { *reason = @"保存素材失败；原有素材已保留。"; return nil; }
+    return name;
+}
+// Runs only on the serial import queue. HEIC/HEIF is truly encoded to PNG, never renamed.
+// Original metadata must pass first; a transformed <=192px thumbnail preserves alpha
+// and bakes orientation into pixels. Both this intermediate and output validation are
+// charged to the SAME 12MiB budget. No full-resolution UIImage/CGImage decode is used.
+static NSString *PSNormalizeRepresentation(NSString *staged, NSString **reason) {
+    NSData *encoded = PSAssetData([PSAssetsPath stringByAppendingPathComponent:staged]);
+    CGImageSourceRef source = encoded ? CGImageSourceCreateWithData((__bridge CFDataRef)encoded, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO}) : NULL;
+    if (!source) { *reason = @"无法读取完整素材或图片已损坏；请选择 PNG / JPEG / HEIC / GIF。"; return nil; }
+    CFStringRef type = CGImageSourceGetType(source);
+    NSUInteger limit = PSAssetByteLimit(type, YES);
+    if (!limit || encoded.length > limit) {
+        *reason = limit ? @"按实际格式判定超限：GIF 每个最多 35 MiB，PNG / JPEG / HEIC 输入最多 16 MiB。" : @"仅支持实际内容为 PNG / JPEG / HEIC（HEIF）/ GIF 的素材。";
+        CFRelease(source); return nil;
+    }
+    if (!PSAssetMetadataOK(source, encoded.length, YES)) {
+        *reason = @"素材损坏或超过安全预算：原图边长最多 4096、单帧 1600 万 / 总计 9600 万像素、最多 120 帧；HEIC / HEIF 仅支持单张，大照片不会绕过检查。";
+        CFRelease(source); return nil;
+    }
+    BOOL heif = PSAssetIsHEIF(type);
+    NSString *ext = CFEqual(type, CFSTR("com.compuserve.gif")) ? @"gif" : (CFEqual(type, CFSTR("public.jpeg")) ? @"jpg" : @"png");
+    size_t decodedBytes = 0; BOOL valid = YES;
+    if (heif) {
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES, (id)kCGImageSourceCreateThumbnailWithTransform:@YES, (id)kCGImageSourceThumbnailMaxPixelSize:@192, (id)kCGImageSourceShouldCacheImmediately:@YES});
+        valid = PSAssetAccumulateDecoded(image, 192, &decodedBytes);
+        NSMutableData *png = [NSMutableData data];
+        CGImageDestinationRef destination = valid ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png, CFSTR("public.png"), 1, NULL) : NULL;
+        if (destination) {
+            CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)@{(id)kCGImagePropertyOrientation:@1});
+            valid = CGImageDestinationFinalize(destination);
+            CFRelease(destination);
+        } else valid = NO;
+        if (image) CGImageRelease(image);
+        CFRelease(source); source = NULL;
+        if (valid && png.length && png.length <= PSAssetStaticMaxBytes) {
+            encoded = [png copy];
+            source = CGImageSourceCreateWithData((__bridge CFDataRef)encoded, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
+            CFStringRef outputType = source ? CGImageSourceGetType(source) : NULL;
+            valid = outputType && CFEqual(outputType, CFSTR("public.png")) && CGImageSourceGetCount(source) == 1;
+        } else valid = NO;
+        if (!valid) *reason = @"HEIC / HEIF 转 PNG 失败、输出损坏或超过 12 MiB 解码 / 16 MiB 字节预算；原有素材已保留。";
+    }
+    if (valid) valid = PSInspectImage(source, encoded.length, reason, &decodedBytes);
+    if (source) CFRelease(source);
+    if (!valid) return nil;
+    // GIF, PNG and JPEG retain their validated original bytes; only HEIC is encoded.
+    NSString *snapshot = PSWriteImportData(encoded, reason);
+    if (!snapshot) return nil;
+    NSString *name = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:ext];
+    if (!PSFinalizeAsset(snapshot, name)) { PSDeleteAsset(snapshot); *reason = @"原子保存素材失败；原有素材已保留。"; return nil; }
+    return name;
 }
 // Material thumbnails decode only the first frame (<= 192 px); GIF bytes stay untouched on disk.
 static UIImage *PSThumbnail(NSString *path) {
@@ -228,13 +296,10 @@ static UIImage *PSThumbnail(NSString *path) {
     NSData *encoded = PSAssetData(path);
     CGImageSourceRef source = encoded ? CGImageSourceCreateWithData((__bridge CFDataRef)encoded, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO}) : NULL;
     if (!source) return nil;
-    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
-    id w = properties[(id)kCGImagePropertyPixelWidth], h = properties[(id)kCGImagePropertyPixelHeight];
-    double width = [w isKindOfClass:NSNumber.class] ? [w doubleValue] : 0;
-    double height = [h isKindOfClass:NSNumber.class] ? [h doubleValue] : 0;
-    if (!isfinite(width) || !isfinite(height) || width < 1 || height < 1 || width > 4096 || height > 4096 || width * height > 16000000 || CGImageSourceGetCount(source) > 120) { CFRelease(source); return nil; }
+    if (!PSAssetMetadataOK(source, encoded.length, NO)) { CFRelease(source); return nil; }
     CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES, (id)kCGImageSourceCreateThumbnailWithTransform:@YES, (id)kCGImageSourceThumbnailMaxPixelSize:@192, (id)kCGImageSourceShouldCacheImmediately:@YES});
-    UIImage *result = image ? [UIImage imageWithCGImage:image] : nil;
+    size_t decodedBytes = 0;
+    UIImage *result = PSAssetAccumulateDecoded(image, 192, &decodedBytes) ? [UIImage imageWithCGImage:image] : nil;
     if (image) CGImageRelease(image); CFRelease(source); return result;
 }
 
@@ -412,7 +477,7 @@ static UIImage *PSThumbnail(NSString *path) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @""; // Full branding and version are centered in the bottom footer.
+    self.title = @""; // The hero contains the master switch; version remains below.
     UINavigationBarAppearance *appearance = [UINavigationBarAppearance new]; [appearance configureWithOpaqueBackground];
     appearance.backgroundImage = PSNavigationBackground(); appearance.backgroundColor = [UIColor colorWithRed:.08 green:.045 blue:.12 alpha:1]; appearance.shadowColor = UIColor.clearColor;
     appearance.titleTextAttributes = @{NSForegroundColorAttributeName:UIColor.whiteColor};
@@ -436,8 +501,6 @@ static UIImage *PSThumbnail(NSString *path) {
         [self.stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-36]
     ]];
     [self addNavigationHero];
-    UIStackView *general = [self card];
-    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"默认关闭；开启后应用于允许加载插件的 App 中常见标准 UISwitch" to:general];
     UIStackView *previewThemeRow = [UIStackView new]; previewThemeRow.axis = UILayoutConstraintAxisHorizontal; previewThemeRow.spacing = 12; previewThemeRow.distribution = UIStackViewDistributionFillEqually; previewThemeRow.alignment = UIStackViewAlignmentFill; previewThemeRow.accessibilityIdentifier = @"PengSwitchPreviewThemeRow";
     [self.stack addArrangedSubview:previewThemeRow];
     UIStackView *livePreview = [self cardToParent:previewThemeRow]; livePreview.layoutMargins = UIEdgeInsetsMake(14, 12, 14, 12); livePreview.spacing = 10;
@@ -513,9 +576,9 @@ static UIImage *PSThumbnail(NSString *path) {
     [motion addArrangedSubview:self.speedSlider]; [motion addArrangedSubview:[self label:@"0.6 秒 · 更快                       8.0 秒 · 更舒缓" size:11 color:UIColor.lightGrayColor]];
     [self addThumbScaleSliderForState:YES to:motion];
     [self addThumbScaleSliderForState:NO to:motion];
-    [motion addArrangedSubview:[self label:@"60% · 更小                       180% · 更大\nON / OFF 独立调整，默认 100%，松手后按 5% 步进保存；拖动时仅实时预览，当前预览状态不变。\n支持内置主题及自定义 PNG / JPEG / GIF。仅调整视觉拇指，不改变轨道、原生开关尺寸或点击区域；放大后可能被宿主视图裁剪。" size:11 color:UIColor.lightGrayColor]];
+    [motion addArrangedSubview:[self label:@"60% · 更小                       180% · 更大\nON / OFF 独立调整，默认 100%，松手后按 5% 步进保存；拖动时仅实时预览，当前预览状态不变。\n支持内置主题及自定义 PNG / JPEG / HEIC / GIF（HEIC 安全转 PNG）。仅调整视觉拇指，不改变轨道、原生开关尺寸或点击区域；放大后可能被宿主视图裁剪。" size:11 color:UIColor.lightGrayColor]];
     UIStackView *assets = [self card]; [assets addArrangedSubview:[self label:@"自定义素材" size:19 color:UIColor.whiteColor]];
-    [assets addArrangedSubview:[self label:@"四个位置独立导入 · 图片 / GIF\nGIF 原始字节保留；下方缩略图只显示首帧，上方开关预览使用实际动态素材。" size:12 color:UIColor.lightGrayColor]];
+    [assets addArrangedSubview:[self label:@"四个位置独立导入 · PNG / JPEG / HEIC / GIF\nGIF 每个 ≤35 MiB / 120 帧，保留原字节；静态输入 ≤16 MiB。HEIC / HEIF 通过检查后转为最长边 ≤192 px 的 PNG（保留透明与方向）。\n所有原图仍受边长 4096、单帧 1600 万 / 累计 9600 万像素及缩略解码 12 MiB 保护；不支持超预算大照片。下方只显示首帧，上方预览使用实际动态素材。" size:12 color:UIColor.lightGrayColor]];
     NSArray *titles = @[@"ON · 拇指",@"OFF · 拇指",@"ON · 轨道",@"OFF · 轨道"];
     // Row 1: ON / OFF thumbs. Row 2: ON / OFF tracks, in equal-width cards.
     for (NSUInteger i = 0; i < PSAssetKeys().count; i += 2) {
@@ -525,22 +588,20 @@ static UIImage *PSThumbnail(NSString *path) {
     }
     UIButton *clear = [self actionButton:@"清除全部自定义素材" action:@selector(clearAllTapped:)]; [clear setTitleColor:[UIColor colorWithRed:1 green:.48 blue:.63 alpha:1] forState:UIControlStateNormal]; [assets addArrangedSubview:clear];
     [self.stack addArrangedSubview:[self label:@"作用范围：允许加载本插件的 App 中常见标准 UISwitch（包括设置中的标准开关），实际覆盖取决于越狱环境及注入配置。\n不保证覆盖 App 自绘开关、非标准控件或控制中心。\n未导入素材或素材无效时，自动回退到所选内置主题。\n通过系统照片选择器按需访问，不读取整个照片库。\n需要兼容的越狱与插件注入环境；不代表所有机型、iOS 版本均已实测或存在可用越狱。" size:12 color:UIColor.lightGrayColor]];
-    // Branding belongs at the scroll-content bottom, never over the controls.
+    // Version and remaining copy stay at the scroll-content bottom.
     UIStackView *footer = [UIStackView new]; footer.axis = UILayoutConstraintAxisVertical; footer.spacing = 8; footer.alignment = UIStackViewAlignmentFill;
     footer.accessibilityIdentifier = @"PSInformationFooter";
     footer.layoutMargins = UIEdgeInsetsMake(16, 0, 8, 0); footer.layoutMarginsRelativeArrangement = YES;
     NSBundle *preferencesBundle = [NSBundle bundleForClass:self.class];
     id versionValue = [preferencesBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     NSString *version = [versionValue isKindOfClass:NSString.class] && [versionValue length] ? versionValue : @"—";
-    UILabel *footerTitle = [self label:@"鹏的动态开关" size:23 color:UIColor.whiteColor];
-    UILabel *footerAuthor = [self label:@"作者 鹏gg  ·  原创动态主题" size:12 color:PSPurple()];
-    UILabel *footerVersion = [self label:[NSString stringWithFormat:@"版本 %@", version] size:12 color:UIColor.lightGrayColor];
+    UILabel *footerVersion = [self label:[NSString stringWithFormat:@"鹏的动态开关 · 版本 %@", version] size:12 color:UIColor.lightGrayColor];
+    footerVersion.numberOfLines = 1; footerVersion.adjustsFontSizeToFitWidth = YES; footerVersion.minimumScaleFactor = .65; footerVersion.accessibilityIdentifier = @"PengSwitchFooterIdentity";
     UILabel *footerMotto = [self label:@"让每一次切换，都有自己的光。" size:12 color:UIColor.lightGrayColor];
     UILabel *footerOriginal = [self label:@"PENG SWITCH  /  ORIGINAL" size:11 color:PSPurple()];
-    footerTitle.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
-    for (UILabel *label in @[footerTitle, footerAuthor, footerVersion, footerMotto, footerOriginal]) {
+    for (UILabel *label in @[footerMotto, footerOriginal, footerVersion]) {
         label.textAlignment = NSTextAlignmentCenter; label.adjustsFontForContentSizeCategory = YES;
-        if (label != footerTitle) label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+        label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
         [footer addArrangedSubview:label];
     }
     [self.stack addArrangedSubview:footer];
@@ -568,6 +629,8 @@ static UIImage *PSThumbnail(NSString *path) {
     [content addArrangedSubview:headline];
     UILabel *detail = [self label:@"拇指独立旋转 · 轨道随心变化\n内置主题与自定义素材，自由搭配。" size:12 color:UIColor.lightGrayColor]; detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; detail.adjustsFontForContentSizeCategory = YES;
     [content addArrangedSubview:detail];
+    // The existing master control shares the hero; no second toggle/card.
+    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"默认关闭；开启后应用于允许加载插件的 App 中常见标准 UISwitch" to:content];
     [self.stack addArrangedSubview:hero];
 }
 - (UILabel *)label:(NSString *)text size:(CGFloat)size color:(UIColor *)color {
@@ -637,7 +700,7 @@ static UIImage *PSThumbnail(NSString *path) {
     UILabel *status = [self label:@"内置主题" size:11 color:UIColor.lightGrayColor]; status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2]; status.adjustsFontForContentSizeCategory = YES; status.textAlignment = NSTextAlignmentCenter; status.lineBreakMode = NSLineBreakByWordWrapping; [status setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical]; self.assetLabels[key] = status;
     [block addArrangedSubview:preview]; [block addArrangedSubview:name]; [block addArrangedSubview:status];
     UIStackView *buttons = [UIStackView new]; buttons.axis = UILayoutConstraintAxisVertical; buttons.spacing = 8;
-    UIButton *import = [self actionButton:@"导入图片 / GIF" action:@selector(importTapped:)]; import.accessibilityIdentifier = key; import.accessibilityLabel = [title stringByAppendingString:@" 导入图片或 GIF"];
+    UIButton *import = [self actionButton:@"导入图片 / GIF" action:@selector(importTapped:)]; import.accessibilityIdentifier = key; import.accessibilityLabel = [title stringByAppendingString:@" 导入 PNG、JPEG、HEIC 或 GIF"];
     UIButton *clear = [self actionButton:@"单独清除" action:@selector(clearTapped:)]; clear.accessibilityIdentifier = key; clear.accessibilityLabel = [title stringByAppendingString:@" 单独清除"];
     for (UIButton *button in @[import, clear]) { button.titleLabel.numberOfLines = 0; button.titleLabel.lineBreakMode = NSLineBreakByWordWrapping; button.titleLabel.textAlignment = NSTextAlignmentCenter; button.contentEdgeInsets = UIEdgeInsetsMake(8, 4, 8, 4); [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES; }
     [buttons addArrangedSubview:import]; [buttons addArrangedSubview:clear]; [block addArrangedSubview:buttons]; [parent addArrangedSubview:block];
@@ -809,8 +872,13 @@ static UIImage *PSThumbnail(NSString *path) {
     [picker dismissViewControllerAnimated:YES completion:nil];
     if (!results.count || !key || !token) { if (key) self.tokens[key] = NSUUID.UUID.UUIDString; return; }
     NSItemProvider *provider = results.firstObject.itemProvider;
-    NSString *type = [provider hasItemConformingToTypeIdentifier:UTTypeGIF.identifier] ? UTTypeGIF.identifier : UTTypeImage.identifier;
-    if (![provider hasItemConformingToTypeIdentifier:type]) { [self message:@"所选内容不包含可读取的图片。请选择图片或 GIF。"]; return; }
+    // Request current HEIC/HEIF explicitly when offered; some providers only advertise
+    // public.image or return JPEG instead. The handler always inspects actual bytes.
+    NSString *type = nil;
+    for (NSString *candidate in @[UTTypeGIF.identifier, @"public.heic", @"public.heif", UTTypePNG.identifier, UTTypeJPEG.identifier, UTTypeImage.identifier]) {
+        if ([provider hasItemConformingToTypeIdentifier:candidate]) { type = candidate; break; }
+    }
+    if (!type) { [self message:@"所选内容不包含可读取的 PNG / JPEG / HEIC / GIF。请更换素材。"]; return; }
     self.assetLabels[key].text = @"正在导入与安全检查…";
     __weak typeof(self) weakSelf = self; dispatch_queue_t queue = self.importQueue;
     [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *error) {
@@ -821,13 +889,9 @@ static UIImage *PSThumbnail(NSString *path) {
             if (!staged && !reason) reason = @"读取失败，可能是 iCloud 素材尚未下载。请稍后重试。";
             dispatch_async(queue, ^{
                 @autoreleasepool {
-                    NSString *issue = reason; NSString *name = nil; BOOL gif = NO;
+                    NSString *issue = reason; NSString *name = nil;
                     if (staged) {
-                        NSString *path = PSAssetPath(staged);
-                        if (path && PSInspectImage(path, &issue, &gif)) {
-                            name = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:gif ? @"gif" : @"png"];
-                            if (!PSFinalizeAsset(staged, name)) { issue = @"保存素材失败。"; name = nil; }
-                        }
+                        name = PSNormalizeRepresentation(staged, &issue);
                         PSDeleteAsset(staged);
                     }
                     NSString *finishedName = name;

@@ -1,65 +1,113 @@
-name: Build Peng Lock Video Rootless
-
-on:
+name: Build Peng Lock Video Dual Native
+'on':
   push:
-    paths:
-      - 'PengVideo/**'
-      - '.github/workflows/video.yml'
+    branches: [main]
+    paths: ['PengVideo/**', '.github/workflows/video.yml']
   workflow_dispatch:
-
+    inputs:
+      publish_release:
+        type: boolean
+        default: false
+        description: 'Publish only after BOTH native builds pass'
 permissions:
-  contents: write
-
+  contents: read
 concurrency:
   group: peng-video-${{ github.ref }}
-  cancel-in-progress: true
-
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  THEOS_COMMIT: 958fea4f779943505b15b93c88bb4db8d97b346d
+  SDK_COMMIT: 0222fd5413cf4b9af096f37b4621afa2688572f7
 jobs:
   build:
+    if: github.repository == 'Jsxl-png/ji-shi-xing-le' && github.ref == 'refs/heads/main'
     runs-on: macos-15-intel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [rootless, roothide]
     env:
       THEOS: ${{ github.workspace }}/theos
+      THEOS_PACKAGE_SCHEME: ${{ matrix.scheme }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install build tools
         run: brew install ldid xz dpkg make
-      - name: Install Theos and SDK
+      - name: Offline verifier tests
+        run: python3 -m unittest discover -s PengVideo -p 'test_verify.py' -v
+      - name: Install pinned native Theos and SDK16.5
         run: |
-          git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
-          git clone --depth=1 https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
-          cp -R "$RUNNER_TEMP/theos-sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
-      - name: Compile and package
-        working-directory: PengVideo
+          set -euo pipefail
+          git clone --no-checkout https://github.com/roothide/theos.git "$THEOS"
+          git -C "$THEOS" checkout --detach "$THEOS_COMMIT"
+          test "$(git -C "$THEOS" rev-parse HEAD)" = "$THEOS_COMMIT"
+          git -C "$THEOS" submodule update --init --recursive --jobs 4
+          python3 -c 'import os, subprocess, sys; status=subprocess.check_output(["git","-C",os.environ["THEOS"],"submodule","status","--recursive"],text=True); sys.exit(0 if status.strip() and all(line.startswith(" ") for line in status.splitlines()) else "Unpinned or uninitialized Theos submodule")'
+          git clone --no-checkout --filter=blob:none https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout init --cone
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$RUNNER_TEMP/sdks" checkout --detach "$SDK_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/sdks" rev-parse HEAD)" = "$SDK_COMMIT"
+          cp -R "$RUNNER_TEMP/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          xcrun clang --version
+          git -C "$THEOS" submodule status --recursive
+      - name: Prepare isolated source and actually build native scheme
         run: |
-          python3 -c 'import pathlib; s=pathlib.Path("Tweak.xm").read_text(); c=s.split("%ctor {",1)[1]; assert "mainScreen" not in s; assert all(x not in c for x in ["PVApplyConfiguration(","PVInstallAudioObservers(","PVRefreshSystemState(","PVReconcile(","dispatch_async("]); assert s.count("initWithFrame:CGRectZero")==3; assert "PVLaunchObserved" in s and "PVRuntimeInitializing" in s and "PVRuntimeReady" in s; assert "PVBeginControlDismissal" in s and "PVControlVisible && !PVControlDisappearing" in s; assert "_playbackRequested == play" in s; assert "[player seekToTime:kCMTimeZero" not in s; assert "AVLayerVideoGravityResizeAspect;" in s and "UIViewContentModeScaleAspectFit" in s; assert "surface.homeWallpaperBranch = branch;" in s; assert "audioReady ? PVAudioRevision : 0" in s; print("Launch/transition/aspect-fit source regression checks passed")'
-          gmake clean package FINALPACKAGE=1
-          DEB=$(ls packages/*.deb | head -1)
-          dpkg-deb --info "$DEB"
-          mkdir -p "$RUNNER_TEMP/peng-video-check"
-          dpkg-deb -x "$DEB" "$RUNNER_TEMP/peng-video-check"
-          ROOT="$RUNNER_TEMP/peng-video-check/var/jb"
-          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib"
-          test -f "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs"
-          test -f "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist"
-          test "$(plutil -extract NSPrincipalClass raw -o - "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Info.plist")" = PVRootListController
-          plutil -extract items xml1 -o /dev/null "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/Root.plist"
-          python3 -c 'import pathlib,plistlib,sys; r=pathlib.Path(sys.argv[1]); p=r/"Library/PreferenceBundles/PengVideoPrefs.bundle"; items=plistlib.loads((p/"Root.plist").read_bytes())["items"]; assert len(items)>=20; actions={i["action"] for i in items if "action" in i}; expected={op+s+"Video" for op in ["import","preview","clear"] for s in ["Lock","Home","Control"]}; assert expected <= actions; b=(p/"PengVideoPrefs").read_bytes(); assert all(a.encode() in b for a in actions); assert b"PVVideoLibraryController" in b; assert plistlib.loads((p/"Info.plist").read_bytes())["CFBundleShortVersionString"]=="0.2.2"; print("Settings actions, multi-video library and version 0.2.2 verified")' "$ROOT"
-          test -f "$ROOT/Library/PreferenceLoader/Preferences/PengLockVideo.plist"
-          lipo "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib" -verify_arch arm64 arm64e
-          lipo "$ROOT/Library/PreferenceBundles/PengVideoPrefs.bundle/PengVideoPrefs" -verify_arch arm64 arm64e
-          python3 -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); assert b"mainScreen\0" not in b; assert b"Launch-safe runtime ready" in b; assert b"AVLayerVideoGravityResizeAspect" in b; print("Startup safety and aspect-fit video support verified")' "$ROOT/Library/MobileSubstrate/DynamicLibraries/PengLockVideo.dylib"
-          shasum -a 256 packages/*.deb > packages/SHA256SUMS
+          set -euo pipefail
+          python3 PengVideo/build-support/prepare_variant.py PengVideo --scheme "$THEOS_PACKAGE_SCHEME"
+          python3 PengVideo/verify_source.py --repo . --scheme "$THEOS_PACKAGE_SCHEME"
+          cd PengVideo
+          rm -rf packages
+          gmake clean THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5
+          gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"
+          shopt -s nullglob
+          DEBS=(packages/*.deb)
+          test "${#DEBS[@]}" -eq 1
+          python3 verify_deb.py "${DEBS[0]}" --scheme "$THEOS_PACKAGE_SCHEME" > packages/verification.json
+          dpkg-deb --info "${DEBS[0]}"
+          OUT="$GITHUB_WORKSPACE/out/$THEOS_PACKAGE_SCHEME"
+          mkdir -p "$OUT"
+          cp "${DEBS[0]}" packages/verification.json "$OUT/"
+          (cd "$OUT" && shasum -a 256 -- *.deb > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: PengLockVideo-rootless
-          path: |
-            PengVideo/packages/*.deb
-            PengVideo/packages/SHA256SUMS
-      - name: Publish experimental build
+          name: PengVideo-${{ matrix.scheme }}
+          path: out/${{ matrix.scheme }}/*
+          if-no-files-found: error
+  release:
+    needs: build
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: PengVideo-rootless
+          path: incoming/rootless
+      - uses: actions/download-artifact@v4
+        with:
+          name: PengVideo-roothide
+          path: incoming/roothide
+      - name: Verify and assemble exactly two native packages
+        run: |
+          set -euo pipefail
+          python3 PengVideo/build-support/assemble_release.py --rootless incoming/rootless --roothide incoming/roothide --output release
+          (cd release && sha256sum --check SHA256SUMS)
+      - name: Publish experimental dual-native build
+        if: github.event_name == 'push' || inputs.publish_release == true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="peng-video-build-${GITHUB_RUN_NUMBER}"
-          DEB=$(printf '%s\n' PengVideo/packages/*.deb)
-          VERSION=$(dpkg-deb -f "$DEB" Version)
-          gh release create "$TAG" "$DEB" PengVideo/packages/SHA256SUMS --prerelease --title "鹏的锁屏视频 ${VERSION} · 测试构建 ${GITHUB_RUN_NUMBER}" --notes "作者：鹏gg。0.2.2：控制中心收起时停止并隐藏视频，减少回桌面残帧；复用播放器与播放位置，减少重复播放暂停、预热和层级扫描；主屏幕等比完整显示不裁剪；锁屏、桌面、控制中心分别有多视频列表，可保留导入、切换、预览和删除；视频位于原壁纸上方、交互内容下方。保留0.2.1启动门禁修复，请勿使用有启动缺陷的0.2.0/build-10。Actions实际编译并检查arm64/arm64e、设置面板、var/jb和启动安全标记。尚未目标真机实测，不保证所有插件兼容或绝对零延迟。"
+          set -euo pipefail
+          ASSETS=(release/*.deb)
+          test "${#ASSETS[@]}" -eq 2
+          gh release create "peng-video-build-${GITHUB_RUN_NUMBER}" "${ASSETS[@]}" release/SHA256SUMS release/verification.json --target "$GITHUB_SHA" --prerelease --title "鹏的锁屏视频 0.3.0 · 双原生测试构建 ${GITHUB_RUN_NUMBER}" --notes '作者：鹏gg。0.3.0/build6：保留锁屏、桌面、控制中心；消息卡片与非默认侧滑选项按钮可选。清除按钮原生播放未实现，禁用对应播放控件并保留键和视频库；设置背景仅标准PSListController table，不是整个设置App全覆盖。七个配置槽不等于七场景全实现。仅普通rootless与原生RootHide两个包，分别由固定Theos和SDK16.5独立真实编译，不转换或重命名冒充原生包，无rootful/libSandy。代码目标iOS15.0–17.0、无机型白名单；可用越狱注入取决于设备与环境，不代表所有机型/系统已实测。静态成品校验双MachO/minOS15、原生布局与依赖，不等于真机效果；设置非标准table页面不在覆盖承诺内。新场景默认关闭静音；无widget/media承诺。源码不含用户录屏、视频或认证秘密。'

@@ -24,7 +24,7 @@ import zlib
 
 ARCHITECTURES = {'rootless': 'iphoneos-arm64', 'roothide': 'iphoneos-arm64e'}
 PACKAGE = 'com.penggg.dynamicswitch'
-VERSION = '0.2.2'
+VERSION = '0.2.3'
 ICON = 'PengSwitch-icon.png'
 MANIFEST = 'SHA256SUMS'
 SAFE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+~\-]*')

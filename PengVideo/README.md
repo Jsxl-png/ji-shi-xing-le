@@ -1,60 +1,77 @@
-# 鹏的锁屏视频
+# 鹏的锁屏视频 0.3.0 / build6
 
-作者：**鹏gg** · 包名 `com.penggg.lockvideo` · 版本 `0.2.2`
+作者：**鹏gg** · 包名：`com.penggg.lockvideo`
 
-## 0.2.2 转场与视频库修复
+**仅普通 Rootless 与原生 RootHide 两个实验包；不提供 Rootful 或 iOS 14 包。** 目标为 iOS 15.0–17.0、无机型白名单；目标范围不等于全机型或全部系统版本已经可用。设备能否越狱、注入及命中私有视图仍取决于具体环境。当前尚未完成本版真实 CI 编译及真机验证。
 
-- 控制中心开始收起时立即停止并隐藏其视频面，防止过渡期间残帧透到桌面；新的显示周期才重新允许显示。
-- 复用已加载播放器、播放位置与画面，减少重复播放/暂停、归零预热、音频配置和视图树遍历；进出 App 不主动重建桌面播放器。
-- 主屏幕视频采用等比完整显示，不再填充裁剪；非同屏比例的素材会留黑边，不拉伸、不放大裁切。锁屏和控制中心保留填充策略。
-- 每个场景有独立视频库：新导入的视频保留在列表中，可切换当前视频、预览和删除；兼容已有的单视频路径。
-- 视频层维持在原壁纸上方、图标/通知/控制中心交互内容下方，不创建覆盖 App 的全局窗口。
+## 当前能力边界
 
-**以上属于代码层修复和结构校验，不等同于目标设备上的流畅度或兼容性实测。请按下方步骤在真机验证。**
+| 配置槽 | 当前视频路径键 | 本版实际边界 |
+| --- | --- | --- |
+| `lock` 锁屏 | `lockPath` | 保留原有行为与视频库，待回归实测 |
+| `home` 主屏幕 | `homePath` | 保留原有行为与视频库，等比完整显示，可能留边 |
+| `control` 控制中心 | `controlPath` | 保留原有行为与视频库，开始收起即隐藏/停止 |
+| `notification` 消息卡片 | `notificationVideoPath` | 可选实验功能，默认关闭静音；依赖系统私有卡片宿主 |
+| `notificationOptions` 通知侧滑选项 | `notificationOptionsVideoPath` | 可选实验功能，仅非默认动作按钮；不代表所有通知按钮 |
+| `notificationClear` 清除背景 | `notificationClearVideoPath` | **尚未实现原生清除按钮背景**；禁用相应播放控件，保留偏好键与视频库供兼容，不得称为已实现 |
+| `settings` 设置背景 | `settingsVideoPath` | 仅 `PSListController` 标准 table 背景路径，**不是整个设置 App 全覆盖**；不承诺自定义控制器、搜索、弹层等页面 |
 
-## 保留 0.2.1 启动崩溃修复
+七个配置槽或视频库不等于七个场景均已实现。新槽默认 `Enabled=NO / SoundEnabled=NO / Volume=0 / VideoPath=""`。每槽独立声音开关、0…1 音量、当前路径及 `{path, name}` 视频库；旧三槽路径键不改名。旧场景未保存声音开关时由已有 `Volume>0` 推断以兼容旧设置；显式关闭声音后必须静音，音量不能修改系统媒体/铃声音量。
 
-0.2.0 / build-10 在目标设备上已报告注销后进入安全模式：动态库加载初始化时过早访问 `UIScreen.mainScreen`，触发 UIKit 断言。本版移除该屏幕查询，改用宿主容器尺寸；仅在系统启动完成／激活，或真实可见生命周期确认后，再异步初始化界面、播放器和音频观察。早期回调只记录状态，不运行挂载或私有单例查询；销毁播放器不再通过预热 setter。
+仅向 SpringBoard 与 Preferences 注入；设置进程使用独立可见/激活门禁，不能调用 SpringBoard 私有状态机。通知宿主或前景层未安全识别时不挂载，不以全局覆盖兜底。没有 widget/media 场景。旧单视频路径仅在内存纳入库，用户显式修改后才持久化；保留未知偏好键与旧视频。
 
-**不要继续安装 0.2.0 / build-10。0.2.1 修复了日志确认的调用路径，但仍需目标真机验证，不保证不存在其他兼容问题。** 若旧版导致安全模式，请先卸载旧包或保持注入禁用，在安全模式下安装新版；如果用 Choicy 禁用了本插件，测试新版前需恢复该插件的注入。再次异常应立即停用，不要循环注销。
+## 两个包必须独立原生编译
 
-面向 **iPhone 14 Pro / iOS 16.3 / Dopamine（多巴胺）Rootless** 的实验性锁屏与桌面视频壁纸插件。**编译通过不代表已真机验证**；SpringBoard 私有视图结构可能随系统版本改变。
+沿用同仓 PengSwitch 成功链的 `macos-15-intel`、固定 `roothide/theos` **958fea4f779943505b15b93c88bb4db8d97b346d**、`theos/sdks` **0222fd5413cf4b9af096f37b4621afa2688572f7** 的 iPhoneOS16.5 SDK。每个 matrix checkout 独立准备源文件、编译、校验；不得转换或只改架构/改名冒充。
 
-## 功能
+| 原生方案 | DEB Architecture | payload | 两个可执行文件 |
+| --- | --- | --- | --- |
+| `rootless` | `iphoneos-arm64` | `var/jb/Library/...` | tweak 与 prefs 均为 arm64 + arm64e、新 arm64e ABI、minOS 15.0 |
+| `roothide` | `iphoneos-arm64e` | `Library/...`，非 `var/jb` | 同上；禁止 `/var/jb` 依赖/RPATH、普通 libroot 或错误 libroothide 路径 |
 
-- 设置入口：**设置 → 鹏的锁屏视频**。
-- 锁屏、主屏幕、控制中心分别开关、分别从相册导入视频，三套独立播放器与独立音量（默认静音）。
-- 每组提供已导入视频列表，可切换当前项、预览、删除；系统预览播放器可拖动进度，退出预览或切到后台自动暂停。
-- 视频画面优先于原照片：提前挂载、首帧封面缓存、播放器预热，暂停时保留已选视频画面，减少先显示原照片再切视频的现象。
-- 控制中心视频作为背景，保留模块、按钮、亮度/音量滑块的显示和触摸；控制中心打开时暂停底下锁屏/桌面的视频声音。
-- 音量控制不修改系统铃声/媒体音量；最终响度仍受系统媒体音量、静音模式与音频路由影响。
-- 在后台、熄屏时暂停；不在其他 App 上方覆盖视频。
-- 相册选取使用系统 PHPicker，仅复制你选中的视频，不上传视频或联网。
+prefs 必须实际链接 `Preferences.framework`。不引入 libSandy。RootHide 的 DEB arm64e 标签不能替代 Mach-O 双架构、新 ABI 与原生路径检查。
 
-## 安装与使用
-
-1. 从本仓库 **Releases** 下载 `com.penggg.lockvideo_*_iphoneos-arm64.deb`，用 Sileo / Zebra 安装，然后重新启动 SpringBoard。
-2. 进入设置，分别为「锁屏」「主屏幕」「控制中心」导入视频。进入对应「视频库 · 选择 / 预览 / 删除」可点击名称切换当前项，点右侧预览仅查看、不切换；根页面的当前视频预览仍可使用。首次建议用 5–15 秒的 1080p SDR 短视频，音量设为 0。
-3. 导入会转码并生成对应视频首帧缓存。长视频或 iCloud 视频需等待下载、导出完成。新视频加入对应场景的列表并成为当前项，不再自动替换删除上一部视频；不会删除相册原件。视频库使用本机存储，需要时可在列表删除不再使用的副本。
-4. 视频库中左滑或点「编辑」可确认删除单个视频；删除当前项会回退到最近添加且可读的一项，没有则停止。根页面「清空××视频库」是二次确认后清空该场景全部视频，不是只清除当前项。
-5. 开启对应开关后返回主屏幕或锁屏检查。导入过程中不要强制关闭设置。
-6. 如没有立即显示，可重启 SpringBoard。若壁纸层与其他插件冲突，先关闭其他动态壁纸/锁屏美化插件。
-
-## 限制及安全说明
-
-- **新增修复尚未在目标真机上验证**。锁屏遮罩、景深、壁纸层位置、控制中心私有视图结构、常亮显示、来电/通知动画和音频切换可能存在兼容问题。首帧封面用于播放器准备时显示所选视频的画面，不意味着硬件解码可绝对零延迟；旧版视频首次升级可能需要一次缓存生成。
-- 为节电，熄屏/常亮低功耗显示不保证播放；不要依赖 AOD 播放视频。
-- 受 DRM 保护或无法由系统转码的视频不支持。主屏幕等比完整显示并可能有黑边；锁屏与控制中心填充裁剪。超长、4K、HDR 视频可能耗电、发热或导入缓慢。
-- 视频音频不应强占其他应用；静音开关和系统音量可能使其无声。
-- 视频储存在 `/var/mobile/Library/PengLockVideo/`，设置储存在 `/var/mobile/Library/Preferences/com.penggg.lockvideo.plist`。
-- 卸载包不主动删除你导入的视频；可先在面板清除。若 SpringBoard 异常，请用 Dopamine 禁用插件/进入安全模式，再卸载 `com.penggg.lockvideo`。
-- 仅 Rootless；不要安装到 Rootful、未越狱设备或 iOS 17+。
-
-## 构建
+本地静态检查：
 
 ```sh
-cd PengVideo
-THEOS=/path/to/theos make clean package FINALPACKAGE=1
+python3 PengVideo/verify_source.py --repo .
+python3 -m unittest discover -s PengVideo -p 'test_verify.py' -v
 ```
 
-使用 iPhoneOS16.5 SDK、Theos、`arm64 + arm64e` 架构、Rootless `/var/jb` 布局。`.github/workflows/video.yml` 在 macOS 上实际编译，校验两套架构及设置入口后上传 `.deb` 并发布预发行 Release。源码与原放大镜工程相互独立，不替换旧插件。
+在 macOS 对每个方案使用**全新隔离源码副本**，先准备元数据再构建（下例从该副本仓库根目录执行）：
+
+```sh
+SCHEME=roothide # 或 rootless
+python3 PengVideo/build-support/prepare_variant.py PengVideo --scheme "$SCHEME"
+python3 PengVideo/verify_source.py --repo . --scheme "$SCHEME"
+cd PengVideo
+gmake clean THEOS_PACKAGE_SCHEME="$SCHEME" SDKVERSION=16.5
+gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"
+python3 verify_deb.py packages/实际包名.deb --scheme "$SCHEME"
+```
+
+control Version 必须恰为 `0.3.0`，prefs CFBundleVersion 必须 `6`。真实文件名由 Theos 产生。
+
+- `verify_source.py`：静态契约/退化门禁；不证明编译、Hook 命中或运行效果。
+- `test_verify.py`：合成 Mach-O 和负向 DEB/合并测试；样本不是成品。
+- `verify_deb.py`：真实 DEB 身份、原生布局、每个 slice 的架构/新 ABI/minOS/依赖/RPATH、Objective-C 元数据、设置资源；元数据存在不证明执行或兼容。
+- `assemble_release.py`：缺任一方案、文件/散列异常或成品校验失败均拒绝；只组合两个独立验证包，不转换二进制。
+- `.github/workflows/video.yml`：两个 matrix 均成功后才合并；push main 会自动预发布，手动执行仅显式 `publish_release=true` 才发布。**因此源码上传也必须先取得授权。当前仅本地完善，不 seal、不上传、不发布。**
+
+## 使用、数据与安全
+
+1. 只安装匹配越狱环境且经过真实编译/成品校验的对应原生包，重启 SpringBoard；入口为设置 → 鹏的锁屏视频。两方案不是同时安装。
+2. 首次只测一个已实现槽，导入 5–15 秒、1080p SDR 本机短视频，保持静音。预览不应改变当前项，退出/后台后暂停。不要将未实现清除背景当成可用功能。
+3. PHPicker 选择后复制/转码至 `/var/mobile/Library/PengLockVideo/<prefix>-<UUID>.mp4`，首帧 `<video path>.poster.jpg`。偏好 `/var/mobile/Library/Preferences/com.penggg.lockvideo.plist`，刷新通知 `com.penggg.lockvideo/Reload`。不删除相册原件、不上传媒体；卸载不主动清理导入库。
+4. 长视频、4K/HDR、iCloud 下载、DRM 素材可能耗时/失败。视频层应在背景之上、可触摸内容之下，不创建全局覆盖窗口；不可见、后台或熄屏暂停。
+5. 不使用曾报告加载期 `UIScreen.mainScreen` 断言的 0.2.0/build-10。保留启动完成和可见门禁；构造器不能提前初始化播放器/UI/音频观察/状态查询。
+6. 出现安全模式、注销循环、触摸阻塞或音频异常立即禁用、卸载/恢复，不反复注销。Choicy 禁止注入时没有效果。不支持未越狱环境。
+
+## 发布前真机检查（全部待执行，不得预勾）
+
+- 冷启动/注销无安全模式；新槽全关闭时旧三场景、视频库迁移、位置保持与控制中心转场不退化。
+- 七槽数据隔离与库保留不丢数据；清除播放控件禁用，不能误导为可播放。
+- 通知卡片与非默认侧滑选项分别测试展开、折叠、复用、消失；前景文字与交互无阻塞，默认清除按钮不宣称支持。
+- 设置仅逐页记录标准 `PSListController` table 实际覆盖，不将其他页面计为已支持；前后台/切页音频与可见门禁有效，不访问 SpringBoard 单例。
+- 锁屏/通知中心/前台 App/控制中心/熄屏/解锁/旋转/大量通知/AOD、音频路由与其他插件组合逐项测试；不可见不播放、不叠音，播放器和内存受控。
+- 逐设备记录 iOS 15/16/17、越狱方案、Hook 命中及不支持情况。静态 PASS、真实构建 PASS、成品 PASS、真机 PASS 是四种不同证据；不得写“七场景全实现”“全机型已验证”“设置 App 全覆盖”或“与录屏完全一致”。

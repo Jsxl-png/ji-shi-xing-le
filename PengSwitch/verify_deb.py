@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict static validation of native rootless/RootHide 0.2.2 debs; no packaged code is run.
+"""Strict static validation of native rootless/RootHide 0.2.3 debs; no packaged code is run.
 
 Optional --store-icon verifies the separately published 512px release PNG.
 The package alone cannot prove that its HTTPS release asset exists remotely.
@@ -15,15 +15,15 @@ import struct
 import subprocess
 import tarfile
 import tempfile
-from verify_features022 import (DESCRIPTION, KEYS, PREF_SELECTORS, STORE_ICON_RE, SCHEMES,
+from verify_features023 import (DESCRIPTION, KEYS, PREF_SELECTORS, PREF_DECORATION_MARKERS, STORE_ICON_RE, SCHEMES, TRACK_BINARY_MARKERS, VALIDATION_SCOPE,
                                 variant_contract, verify_profile, verify_entry, icon_module, verify_png)
 
 ROOT = pathlib.Path(__file__).resolve().parent
 PROFILE = 'var/jb/Library/libSandy/PengSwitch_ReadOnly.plist'
 COMMON = ['thumbScale', 'thumbScaleOn', 'thumbScaleOff', 'thumbOn', 'thumbOff', 'trackOn', 'trackOff',
-          'ps.position', 'ps.fade', 'PengSwitch.Decoration', 'libsandy.dylib', 'libSandy_applyProfile',
+          'ps.position', 'ps.fade', 'PengSwitch.Decoration', '_libSandy_applyProfile',
           'presentationLayer', 'setDisableActions:', 'setTimingFunction:', 'animationWithKeyPath:',
-          'applyPreferences:on:bounds:rtl:enabled:active:animated:'] + KEYS
+          'applyPreferences:on:bounds:rtl:enabled:active:animated:'] + KEYS + TRACK_BINARY_MARKERS
 
 
 def parse_control(text):
@@ -44,10 +44,10 @@ def parse_control(text):
 def verify_control(fields, expected_tag=None, scheme='rootless'):
     contract = variant_contract(scheme)
     assert fields['Package'] == 'com.penggg.dynamicswitch'
-    assert fields['Version'] == '0.2.2'
+    assert fields['Version'] == '0.2.3'
     assert fields['Architecture'] == contract['architecture'], ('Native package architecture', scheme)
     assert fields['Author'] == '鹏gg'
-    assert fields['Description'].startswith(DESCRIPTION), 'Chinese 19-theme package description'
+    assert fields['Description'].startswith(DESCRIPTION), 'Chinese final-16-theme package description'
     for dependency in ['firmware (>= 15.0)', 'com.opa334.libsandy (>= 1.1.6-4)']:
         assert dependency in fields['Depends'], ('runtime dependency', dependency)
     assert re.fullmatch(STORE_ICON_RE, fields['Icon']), 'Built deb must use versioned HTTPS release-asset Icon'
@@ -135,11 +135,11 @@ def fatcheck(data, name, scheme='rootless'):
             assert not any('/var/jb' in x for x in all_dependencies + rpaths), 'RootHide must not use hardcoded ordinary-rootless load paths/rpaths'
             assert all(x == '@loader_path/.jbroot/usr/lib/libroothide.dylib' for x in all_dependencies if x.endswith('/libroothide.dylib')), 'Native libroothide dependency required when present'
             assert not any(x.endswith('/libroot.dylib') for x in all_dependencies), 'RootHide must not substitute ordinary libroot'
-        markers = COMMON + (PREF_SELECTORS + ['PSPrefsController', 'PSPreviewSwitch', 'PSPreviewRenderer', 'PSViewController',
+        markers = COMMON + (PREF_SELECTORS + PREF_DECORATION_MARKERS + ['PSPrefsController', 'PSPreviewSwitch', 'PSPreviewRenderer', 'PSViewController',
                     'beginTrackingWithTouch:withEvent:', 'endTrackingWithTouch:withEvent:', 'cancelTrackingWithEvent:']
                     if name == 'PengSwitchPrefs' else ['PSRuntimeRenderer', 'nativeValueChanged:', 'scheduleRefresh'])
         for marker in markers:
-            assert marker.encode() + b'\0' in thin, (name, i, 'Missing per-slice feature/class/selector', marker)
+            assert b'\0' + marker.encode() + b'\0' in b'\0' + thin, (name, i, 'Missing exact per-slice feature/class/selector (not a suffix of another marker)', marker)
         assert b'PSCardController\0' not in thin, 'Obsolete secondary controller'
     assert set(arches) == {(0x100000c, 0), (0x100000c, 2)}, (name, arches)
     return {'architectures': ['arm64', 'arm64e'], 'minimum_ios': '15.0', 'per_slice_markers': True, 'scheme': scheme, 'load_commands': load_reports}
@@ -210,7 +210,7 @@ def verify_package(path, source_root=ROOT, store_icon=None, expected_tag=None, s
                     'PengSwitchPrefs': fatcheck((bundle / 'PengSwitchPrefs').read_bytes(), 'PengSwitchPrefs', scheme)}
         info = plistlib.loads((bundle / 'Info.plist').read_bytes())
         for key, value in {'NSPrincipalClass': 'PSPrefsController', 'CFBundleExecutable': 'PengSwitchPrefs',
-                           'CFBundleShortVersionString': '0.2.2', 'CFBundleVersion': '5',
+                           'CFBundleShortVersionString': '0.2.3', 'CFBundleVersion': '6',
                            'MinimumOSVersion': '15.0', 'CFBundleIconFile': 'icon.png'}.items():
             assert info[key] == value, (key, info.get(key))
         icons = {}
@@ -234,7 +234,7 @@ def verify_package(path, source_root=ROOT, store_icon=None, expected_tag=None, s
         verify_png(image, 512)
         assert image == generator.icon_png(512), 'Store asset must use same original purple-toggle-v1 artwork'
         store_result = {'verified': True, 'size': 512, 'sha256': hashlib.sha256(image).hexdigest()}
-    return {'result': 'PASS', 'scheme': scheme, 'version': '0.2.2', 'theme_count': len(KEYS), 'bytes': path.stat().st_size,
+    return {'result': 'PASS', 'scheme': scheme, 'version': '0.2.3', 'scope': VALIDATION_SCOPE, 'theme_count': len(KEYS), 'bytes': path.stat().st_size,
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'binaries': binaries,
             'icons': icons, 'store_icon': store_result, 'payload_members': member_count,
             'info': info, 'control': control, 'static_only': True, 'device_tested': False}

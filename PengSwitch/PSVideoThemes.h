@@ -8,13 +8,13 @@
 // All coordinates are points; render scale is always 2, never device-dependent.
 static inline NSArray<NSString *> *PSVideoThemeNames(void) {
     return @[@"v_susanoonight", @"v_crowdove", @"v_sunmoon", @"v_rainbowcloud",
-             @"v_sunset", @"v_coral", @"v_nebula", @"v_icecrystal"];
+             @"v_sunset", @"v_coral", @"v_nebula", @"v_icecrystal", @"v_mintflow"];
 }
 static inline NSDictionary<NSString *, NSString *> *PSVideoThemeDisplayNames(void) {
     return @{@"v_susanoonight":@"须佐与夜凯·联动", @"v_crowdove":@"鸦影与白羽",
              @"v_sunmoon":@"日月星珠", @"v_rainbowcloud":@"彩虹云·流动",
              @"v_sunset":@"日落·流动", @"v_coral":@"荧光珊瑚·流动",
-             @"v_nebula":@"星云·流动", @"v_icecrystal":@"冰晶·流动"};
+             @"v_nebula":@"星云·流动", @"v_icecrystal":@"冰晶·流动", @"v_mintflow":@"薄荷流线"};
 }
 static inline BOOL PSIsVideoTheme(NSString *theme) {
     return [theme isKindOfClass:NSString.class] && [PSVideoThemeNames() containsObject:theme];
@@ -28,13 +28,14 @@ static inline UIColor *PSVideoColor(NSUInteger rgb, CGFloat alpha) {
 static inline NSArray<UIColor *> *PSVideoThemePalette(NSString *theme, BOOL on) {
     if (!PSIsVideoTheme(theme)) return nil;
     NSUInteger a = 0, b = 0;
-    if ([theme isEqualToString:@"v_susanoonight"]) { a=on?0x210A40:0x3B0815; b=on?0x722AA6:0xB52428; }
+    if ([theme isEqualToString:@"v_susanoonight"]) { a=on?0x1B0D30:0x6D293E; b=on?0x38204E:0xBA7183; }
     else if ([theme isEqualToString:@"v_crowdove"]) { a=on?0x48091D:0x101D40; b=on?0xC31B4E:0x3F598B; }
     else if ([theme isEqualToString:@"v_sunmoon"]) { a=on?0x640DC2:0x350E7B; b=on?0xA23EEE:0x782CC3; }
     else if ([theme isEqualToString:@"v_rainbowcloud"]) { a=on?0x8DDDD7:0x1A244E; b=on?0xFFF0BE:0x51417D; }
     else if ([theme isEqualToString:@"v_sunset"]) { a=on?0xFF9CA9:0x421C50; b=on?0xFFD389:0x9A4C68; }
     else if ([theme isEqualToString:@"v_coral"]) { a=on?0x58B9C1:0x0C3B50; b=on?0xC0F6D9:0x246A78; }
     else if ([theme isEqualToString:@"v_nebula"]) { a=on?0xB88BE5:0x191A49; b=on?0xF8CADF:0x594183; }
+    else if ([theme isEqualToString:@"v_mintflow"]) { a=on?0xAFCBB2:0x878789; b=on?0xA9C7AD:0x818183; }
     else { a=on?0x39B5D3:0x274E68; b=on?0xC0F8FF:0x729EB6; }
     return @[PSVideoColor(a,1), PSVideoColor(b,1)];
 }
@@ -111,6 +112,324 @@ static inline void PSVideoGlassThumb(CGContextRef c, NSUInteger top, NSUInteger 
     PSVideoArc(CGPointMake(13.5,13.5),8.8,.10,1.38,PSVideoColor(accent,.92),.8);
     PSVideoArc(CGPointMake(13.5,13.5),11.9,.47,1.61,PSVideoColor(0xFFFFFF,.26),.5);
     PSVideoOval(CGRectMake(6.4,4.8,3,1.4),PSVideoColor(0xFFFFFF,.7),nil,0);
+}
+
+// Theme 09 wide-art contract (64 x 31; thumb 27 x 27; centers 15.5 / 48.5).
+// Shared vector API, ALL track paths in absolute 64 x 31 coordinates:
+// PSVideoWideArmorMaskPath(on), PSVideoWideArmorEyesPath(on),
+// PSVideoWideArmorFacePath(on), PSVideoWideArmorRibsPath(),
+// PSVideoWideArmorEnergyPath(on). No scaling of the old 51-point drawing.
+// Neutral PSVideoWideArmorBaseImage(on): opaque capsule + broad background
+// bands ONLY. No mask, eyes, ribs or energy paths; safe under moving vectors.
+// Full PSVideoThemeImage still returns complete, deterministic static artwork.
+
+static inline UIBezierPath *PSVideoWideArmorMaskPath(BOOL on) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    // ON: tall crown and broad cheek plates. OFF: smaller flame-edged mask.
+    const CGPoint purple[]={{10.6,8.5},{12,6.5},{10.7,1.8},{15.4,5.9},
+        {17.5,1.9},{19.4,6.1},{22.5,1.1},{23.5,6.3},{28.2,2.9},
+        {26.5,9},{29.4,11.2},{26.7,15},{25.4,19.7},{22,19},
+        {19.6,21.9},{16.6,19.4},{12.7,19.2},{11.9,15.3},{9.1,12.8}};
+    const CGPoint crimson[]={{29,13.3},{31.7,12.5},{30.9,7.1},{34.6,10.1},
+        {35.1,5.9},{38.3,8.8},{41,5.7},{41.1,11.1},{45.6,8.8},
+        {44.3,13},{47.3,12.2},{45.7,16.4},{44.4,18.2},{45.1,20.4},
+        {41.7,20.5},{39.6,23.4},{37.1,21.9},{34.8,22.4},{33.6,19},
+        {30.7,17.9},{32.3,15.9}};
+    const CGPoint *points=on?purple:crimson;
+    NSUInteger count=on?sizeof(purple)/sizeof(purple[0]):sizeof(crimson)/sizeof(crimson[0]);
+    [p moveToPoint:points[0]];
+    for (NSUInteger i=1;i<count;i++) [p addLineToPoint:points[i]];
+    [p closePath]; return p;
+}
+static inline UIBezierPath *PSVideoWideArmorEyesPath(BOOL on) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    if (on) {
+        [p moveToPoint:CGPointMake(12.3,11.9)]; [p addLineToPoint:CGPointMake(17.8,13.8)];
+        [p addLineToPoint:CGPointMake(17.1,15.4)]; [p addLineToPoint:CGPointMake(13.2,14.4)]; [p closePath];
+        [p moveToPoint:CGPointMake(20.9,13.8)]; [p addLineToPoint:CGPointMake(25.7,11.8)];
+        [p addLineToPoint:CGPointMake(24.8,14.6)]; [p addLineToPoint:CGPointMake(21.6,15.6)]; [p closePath];
+    } else {
+        [p moveToPoint:CGPointMake(33,13.1)]; [p addLineToPoint:CGPointMake(36.9,14.9)];
+        [p addLineToPoint:CGPointMake(36.5,17.3)]; [p addLineToPoint:CGPointMake(34.1,16.2)]; [p closePath];
+        [p moveToPoint:CGPointMake(39.8,14.7)]; [p addLineToPoint:CGPointMake(43.8,13)];
+        [p addLineToPoint:CGPointMake(42.5,16.2)]; [p addLineToPoint:CGPointMake(40.1,17.3)]; [p closePath];
+    }
+    return p;
+}
+static inline UIBezierPath *PSVideoWideArmorFacePath(BOOL on) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    if (on) {
+        [p moveToPoint:CGPointMake(19.2,13.7)]; [p addLineToPoint:CGPointMake(18.2,17)];
+        [p addLineToPoint:CGPointMake(20.6,17.3)]; [p addLineToPoint:CGPointMake(20.1,15.2)];
+        [p moveToPoint:CGPointMake(14.7,17)]; [p addLineToPoint:CGPointMake(17.2,18.1)];
+        [p addLineToPoint:CGPointMake(19.7,18.6)]; [p addLineToPoint:CGPointMake(23.2,17.4)];
+        [p moveToPoint:CGPointMake(16.8,20.3)]; [p addLineToPoint:CGPointMake(19.6,22.9)];
+        [p addLineToPoint:CGPointMake(22.3,20.5)];
+    } else {
+        [p moveToPoint:CGPointMake(36,9.5)];
+        [p addQuadCurveToPoint:CGPointMake(38.2,12.4) controlPoint:CGPointMake(38.5,10.5)];
+        [p addQuadCurveToPoint:CGPointMake(39.5,9.1) controlPoint:CGPointMake(40.3,11.6)];
+        [p moveToPoint:CGPointMake(38.2,16.9)]; [p addLineToPoint:CGPointMake(37.3,19.2)];
+        [p addLineToPoint:CGPointMake(39.3,20.3)]; [p addLineToPoint:CGPointMake(40.5,18.5)];
+        [p moveToPoint:CGPointMake(33.6,18.2)]; [p addLineToPoint:CGPointMake(35.7,19.3)];
+        [p moveToPoint:CGPointMake(41.8,18.9)]; [p addLineToPoint:CGPointMake(43.8,17.6)];
+    }
+    return p;
+}
+static inline UIBezierPath *PSVideoWideArmorRibsPath(void) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    // Shoulder plates and a three-rib cage, continuing below the capsule clip.
+    [p moveToPoint:CGPointMake(14.7,21.2)];
+    [p addCurveToPoint:CGPointMake(5.8,20.5) controlPoint1:CGPointMake(10.1,19.8) controlPoint2:CGPointMake(7.3,18.1)];
+    [p addLineToPoint:CGPointMake(4.5,23.6)]; [p addLineToPoint:CGPointMake(11.6,27.2)];
+    [p addLineToPoint:CGPointMake(15.3,24.7)];
+    [p moveToPoint:CGPointMake(23.9,21.1)];
+    [p addCurveToPoint:CGPointMake(34.8,21.8) controlPoint1:CGPointMake(29.4,19.2) controlPoint2:CGPointMake(32.6,19.7)];
+    [p addLineToPoint:CGPointMake(31.2,26.6)]; [p addLineToPoint:CGPointMake(25.6,24.5)];
+    for (NSUInteger i=0;i<3;i++) {
+        CGFloat y=25.2+i*1.85;
+        [p moveToPoint:CGPointMake(12.3,y+1)];
+        [p addCurveToPoint:CGPointMake(28.6,y+.9) controlPoint1:CGPointMake(17.1,y-1.6) controlPoint2:CGPointMake(23.6,y-1.4)];
+    }
+    [p moveToPoint:CGPointMake(16,23.2)]; [p addLineToPoint:CGPointMake(15.6,31.3)];
+    [p moveToPoint:CGPointMake(24.7,23)]; [p addLineToPoint:CGPointMake(25.2,31.3)];
+    [p moveToPoint:CGPointMake(19.9,24.4)]; [p addLineToPoint:CGPointMake(20.1,31.4)];
+    return p;
+}
+static inline UIBezierPath *PSVideoWideArmorEnergyPath(BOOL on) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    if (on) {
+        // Disjoint descending rain/filaments, not dots or generic sparkle stars.
+        const CGFloat x[]={4.8,7.9,10.1,14.4,23.9,29.6,32.8,36.1,41.5,57.3};
+        const CGFloat y[]={13.1,5.7,18.2,-1.4,23.8,1.8,13.8,23.1,1.2,20.4};
+        for (NSUInteger i=0;i<10;i++) {
+            CGFloat bend=i%2?-.8:.65, length=4+(i%3)*2.1;
+            [p moveToPoint:CGPointMake(x[i],y[i])];
+            [p addCurveToPoint:CGPointMake(x[i]+bend,y[i]+length)
+                controlPoint1:CGPointMake(x[i]-.6,y[i]+length*.38)
+                controlPoint2:CGPointMake(x[i]+1,y[i]+length*.66)];
+        }
+        [p moveToPoint:CGPointMake(7.2,16.5)]; [p addLineToPoint:CGPointMake(8.1,19.9)];
+        [p addLineToPoint:CGPointMake(6.6,22.1)]; [p addLineToPoint:CGPointMake(8.7,25.6)];
+        [p moveToPoint:CGPointMake(30.7,6.8)]; [p addLineToPoint:CGPointMake(31.2,9.4)];
+    } else {
+        // Two upper ribbons turn past the mask; the lower one curls under it.
+        [p moveToPoint:CGPointMake(27.5,14)];
+        [p addCurveToPoint:CGPointMake(46,12.3) controlPoint1:CGPointMake(34,16.1) controlPoint2:CGPointMake(39.2,10.1)];
+        [p addCurveToPoint:CGPointMake(65.5,10.7) controlPoint1:CGPointMake(55,8.6) controlPoint2:CGPointMake(57.7,18.2)];
+        [p moveToPoint:CGPointMake(28.8,16.8)];
+        [p addCurveToPoint:CGPointMake(46.6,15.3) controlPoint1:CGPointMake(35.1,19.3) controlPoint2:CGPointMake(39.8,13)];
+        [p addCurveToPoint:CGPointMake(65.5,13.7) controlPoint1:CGPointMake(55.4,12.1) controlPoint2:CGPointMake(59,21.5)];
+        [p moveToPoint:CGPointMake(21.6,22.6)];
+        [p addCurveToPoint:CGPointMake(41.7,25.4) controlPoint1:CGPointMake(28.9,27.9) controlPoint2:CGPointMake(34,29.7)];
+    }
+    return p;
+}
+
+// Background-only drawing. A solid-alpha gradient covers the entire capsule;
+// the two broad bands are atmospheric ground, never foreground energy paths.
+static inline void PSVideoWideArmorBase(CGContextRef c, BOOL on) {
+    const CGRect r=CGRectMake(0,0,64,31);
+    CGContextSaveGState(c);
+    [[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:15.5] addClip];
+    PSVideoGradient(c,r,PSVideoThemePalette(@"v_susanoonight",on),YES);
+    UIBezierPath *band=[UIBezierPath bezierPath];
+    if (on) {
+        [band moveToPoint:CGPointMake(-3,22)];
+        [band addCurveToPoint:CGPointMake(67,24) controlPoint1:CGPointMake(17,14) controlPoint2:CGPointMake(39,34)];
+        [band addLineToPoint:CGPointMake(67,33)]; [band addLineToPoint:CGPointMake(-3,33)]; [band closePath];
+        PSVideoPaint(band,PSVideoColor(0x753F91,.18),nil,0);
+        UIBezierPath *shade=[UIBezierPath bezierPath];
+        [shade moveToPoint:CGPointMake(-3,1)];
+        [shade addCurveToPoint:CGPointMake(67,7) controlPoint1:CGPointMake(17,8) controlPoint2:CGPointMake(40,-4)];
+        [shade addLineToPoint:CGPointMake(67,-2)]; [shade addLineToPoint:CGPointMake(-3,-2)]; [shade closePath];
+        PSVideoPaint(shade,PSVideoColor(0x12091F,.24),nil,0);
+    } else {
+        [band moveToPoint:CGPointMake(-3,21)];
+        [band addCurveToPoint:CGPointMake(68,21) controlPoint1:CGPointMake(20,9) controlPoint2:CGPointMake(43,31)];
+        [band addCurveToPoint:CGPointMake(37,26) controlPoint1:CGPointMake(55,27) controlPoint2:CGPointMake(46,20)];
+        [band addCurveToPoint:CGPointMake(-3,28) controlPoint1:CGPointMake(18,34) controlPoint2:CGPointMake(12,20)];
+        [band closePath]; PSVideoPaint(band,PSVideoColor(0x542333,.50),nil,0);
+        UIBezierPath *rose=[UIBezierPath bezierPath];
+        [rose moveToPoint:CGPointMake(18,25)];
+        [rose addCurveToPoint:CGPointMake(45,23) controlPoint1:CGPointMake(29,17) controlPoint2:CGPointMake(36,28)];
+        [rose addCurveToPoint:CGPointMake(66,27) controlPoint1:CGPointMake(54,20) controlPoint2:CGPointMake(57,29)];
+        [rose addLineToPoint:CGPointMake(66,32)];
+        [rose addCurveToPoint:CGPointMake(39,28) controlPoint1:CGPointMake(53,36) controlPoint2:CGPointMake(49,25)];
+        [rose addCurveToPoint:CGPointMake(18,25) controlPoint1:CGPointMake(29,31) controlPoint2:CGPointMake(25,23)];
+        [rose closePath]; PSVideoPaint(rose,PSVideoColor(0xD99BA7,.61),nil,0);
+    }
+    UIBezierPath *rim=[UIBezierPath bezierPathWithRoundedRect:CGRectInset(r,.4,.4) cornerRadius:15.1];
+    PSVideoPaint(rim,nil,PSVideoColor(on?0x9B66BF:0xD998A9,.55),.65);
+    CGContextRestoreGState(c);
+}
+// Complete static foreground styling, also the reference for runtime layers:
+// mask fill 20112F/250F19, outline 9E7BB9/CF8490 (.9), width .55;
+// eyes D7A4EF/F5E581; face B795CB/CA8790 (.9), width .48;
+// ribs B18ADA (.83), width .58; energy B385D4 (.42), width .38 ON;
+// OFF energy dark 78253E (.95), width 2.2 + ECA9AC (.95), width .95.
+static inline void PSVideoWideArmorTrack(CGContextRef c, BOOL on) {
+    PSVideoWideArmorBase(c,on);
+    CGContextSaveGState(c);
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0,0,64,31) cornerRadius:15.5] addClip];
+    UIBezierPath *energy=PSVideoWideArmorEnergyPath(on);
+    if (on) PSVideoPaint(energy,nil,PSVideoColor(0xB385D4,.42),.38);
+    else {
+        PSVideoPaint(energy,nil,PSVideoColor(0x78253E,.95),2.2);
+        PSVideoPaint(energy,nil,PSVideoColor(0xECA9AC,.95),.95);
+    }
+    if (on) PSVideoPaint(PSVideoWideArmorRibsPath(),nil,PSVideoColor(0xB18ADA,.83),.58);
+    PSVideoPaint(PSVideoWideArmorMaskPath(on),PSVideoColor(on?0x20112F:0x250F19,1),
+                 PSVideoColor(on?0x9E7BB9:0xCF8490,.9),.55);
+    PSVideoPaint(PSVideoWideArmorFacePath(on),nil,PSVideoColor(on?0xB795CB:0xCA8790,.9),.48);
+    PSVideoPaint(PSVideoWideArmorEyesPath(on),PSVideoColor(on?0xD7A4EF:0xF5E581,1),nil,0);
+    CGContextRestoreGState(c);
+}
+// A single original rounded petal in thumb-centered coordinates, repeated six
+// times. Unlike an ellipse it narrows into the dark six-lobed central rosette.
+static inline UIBezierPath *PSVideoWideArmorPetalPath(void) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    [p moveToPoint:CGPointMake(0,-2.7)];
+    [p addCurveToPoint:CGPointMake(-3.1,-9.5) controlPoint1:CGPointMake(-3.8,-4.4) controlPoint2:CGPointMake(-4.5,-7.5)];
+    [p addCurveToPoint:CGPointMake(3.1,-9.5) controlPoint1:CGPointMake(-1.6,-11.7) controlPoint2:CGPointMake(1.8,-11.7)];
+    [p addCurveToPoint:CGPointMake(0,-2.7) controlPoint1:CGPointMake(4.5,-7.3) controlPoint2:CGPointMake(3.5,-4.1)];
+    [p closePath]; return p;
+}
+static inline void PSVideoWideArmorThumb(CGContextRef c, BOOL on) {
+    CGContextSaveGState(c);
+    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0,0,27,27)] addClip];
+    PSVideoGradient(c,CGRectMake(0,0,27,27),
+        @[PSVideoColor(on?0x200D2B:0x260C19,1),PSVideoColor(0x0C0912,1)],YES);
+    PSVideoOval(CGRectMake(.7,.7,25.6,25.6),nil,PSVideoColor(on?0xAC228D:0xAD173D,1),1.1);
+    PSVideoOval(CGRectMake(1.7,1.7,23.6,23.6),nil,PSVideoColor(on?0xE12ABC:0xEF2D58,.58),.45);
+    CGContextTranslateCTM(c,13.5,13.5);
+    if (on) {
+        for (NSUInteger i=0;i<6;i++) {
+            CGContextSaveGState(c); CGContextRotateCTM(c,i*M_PI/3+.12);
+            PSVideoPaint(PSVideoWideArmorPetalPath(),PSVideoColor(0xD20CB4,1),PSVideoColor(0xEE32CE,.6),.38);
+            UIBezierPath *vein=[UIBezierPath bezierPath];
+            [vein moveToPoint:CGPointMake(-1.5,-7.7)];
+            [vein addQuadCurveToPoint:CGPointMake(0,-3.7) controlPoint:CGPointMake(.5,-6.9)];
+            [vein addQuadCurveToPoint:CGPointMake(1.6,-7.6) controlPoint:CGPointMake(1.2,-5.3)];
+            PSVideoPaint(vein,nil,PSVideoColor(0x7C117D,.7),.52);
+            CGContextRestoreGState(c);
+        }
+        UIBezierPath *rosette=[UIBezierPath bezierPath];
+        for (NSUInteger i=0;i<12;i++) {
+            CGFloat a=i*M_PI/6-M_PI_2+.12, r=i%2?3.2:4.3;
+            CGPoint v=CGPointMake(cos(a)*r,sin(a)*r);
+            if (i==0) [rosette moveToPoint:v]; else [rosette addLineToPoint:v];
+        }
+        [rosette closePath]; PSVideoPaint(rosette,PSVideoColor(0x4A0D50,1),PSVideoColor(0x991187,.9),.4);
+        PSVideoOval(CGRectMake(-2.35,-2.35,4.7,4.7),PSVideoColor(0xE72ACB,1),nil,0);
+        PSVideoOval(CGRectMake(-1.1,-1.1,2.2,2.2),PSVideoColor(0x210C2C,1),nil,0);
+    } else {
+        // Three curved crimson blades surround TWO fine interlocking triangles;
+        // this is the reference's star-line eye, not a generic filled sparkle.
+        for (NSUInteger i=0;i<3;i++) {
+            CGContextSaveGState(c); CGContextRotateCTM(c,i*M_PI*2/3+.18);
+            UIBezierPath *blade=[UIBezierPath bezierPath];
+            [blade moveToPoint:CGPointMake(-.8,-11.6)];
+            [blade addCurveToPoint:CGPointMake(10,6.6) controlPoint1:CGPointMake(8,-9.1) controlPoint2:CGPointMake(9.1,1.5)];
+            [blade addQuadCurveToPoint:CGPointMake(6.3,2.3) controlPoint:CGPointMake(7.1,4.9)];
+            [blade addCurveToPoint:CGPointMake(-.8,-11.6) controlPoint1:CGPointMake(7.1,-3.4) controlPoint2:CGPointMake(5,-8.9)];
+            [blade closePath]; PSVideoPaint(blade,PSVideoColor(0xD5224C,1),PSVideoColor(0xF34467,.7),.35);
+            CGContextRestoreGState(c);
+        }
+        for (NSUInteger t=0;t<2;t++) {
+            UIBezierPath *triangle=[UIBezierPath bezierPath];
+            for (NSUInteger i=0;i<3;i++) {
+                CGFloat a=i*M_PI*2/3-M_PI_2+.18+t*M_PI, r=t?8.5:10.5;
+                CGPoint v=CGPointMake(cos(a)*r,sin(a)*r);
+                if (i==0) [triangle moveToPoint:v]; else [triangle addLineToPoint:v];
+            }
+            [triangle closePath]; PSVideoPaint(triangle,nil,PSVideoColor(t?0xEAB2BF:0xFF5A7E,.95),t?.45:.72);
+        }
+        for (NSUInteger i=0;i<3;i++) {
+            CGFloat a=i*M_PI*2/3+M_PI_2+.18;
+            PSVideoOval(CGRectMake(cos(a)*7.6-.58,sin(a)*7.6-.58,1.16,1.16),
+                PSVideoColor(0x26101E,1),PSVideoColor(0xE5A8BA,.9),.3);
+        }
+        PSVideoOval(CGRectMake(-2.2,-2.2,4.4,4.4),PSVideoColor(0xD32C57,1),PSVideoColor(0xF4597C,.7),.4);
+        PSVideoOval(CGRectMake(-1,-1,2,2),PSVideoColor(0x160B19,1),nil,0);
+    }
+    CGContextRestoreGState(c);
+    PSVideoArc(CGPointMake(13.5,13.5),12.5,3.7,5.1,PSVideoColor(on?0xE658CB:0xFF7894,.75),.6);
+    PSVideoArc(CGPointMake(13.5,13.5),12.1,.35,1.52,PSVideoColor(on?0xAE389C:0xC64766,.72),.65);
+}
+// Same bounded 2x renderer for the neutral image and the complete static image.
+// Full track: CGImage 128 x 62; thumb: 54 x 54. Transparent OUTSIDE capsule.
+static inline UIImage *PSVideoWideArmorImage(BOOL on, BOOL thumb, BOOL neutral) {
+    CGSize size=thumb?CGSizeMake(27,27):CGSizeMake(64,31);
+    UIGraphicsImageRendererFormat *format=[[UIGraphicsImageRendererFormat alloc] init];
+    format.scale=2; format.opaque=NO;
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGContextRef c=rc.CGContext; CGContextSaveGState(c);
+        CGContextSetShouldAntialias(c,YES);
+        [[UIBezierPath bezierPathWithRoundedRect:(CGRect){CGPointZero,size} cornerRadius:size.height/2] addClip];
+        if (thumb) PSVideoWideArmorThumb(c,on);
+        else if (neutral) PSVideoWideArmorBase(c,on);
+        else PSVideoWideArmorTrack(c,on);
+        CGContextRestoreGState(c);
+    }];
+}
+static inline UIImage *PSVideoWideArmorBaseImage(BOOL on) {
+    return PSVideoWideArmorImage(on,NO,YES);
+}
+
+// Theme 17 flow-art contract: 51 x 31 track, 27 x 27 thumb image.
+// Paths run FROM the thumb side OUTWARD, so strokeEnd grows the trailing end.
+// Index 0/1/2 = top/middle/bottom; ON left, OFF mirrored across x=25.5.
+// Shared static/runtime style: round caps, width 2.6, white alpha .34/.64/.96.
+static inline UIBezierPath *PSVideoFlowLinePath(NSUInteger index, BOOL on) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    p.lineWidth=2.6; p.lineCapStyle=kCGLineCapRound; p.lineJoinStyle=kCGLineJoinRound;
+    if (index>=3) return p;
+    CGFloat y=10.5+index*5.0, length=8.0+index*4.0;
+    CGFloat start=24.5, end=start-length;
+    [p moveToPoint:CGPointMake(on?start:51.0-start,y)];
+    [p addLineToPoint:CGPointMake(on?end:51.0-end,y)];
+    return p;
+}
+// Opaque interior, transparent outside the capsule; no trails, thumb or halo.
+static inline void PSVideoFlowBase(CGContextRef c, BOOL on) {
+    CGRect bounds=CGRectMake(0,0,51,31);
+    CGContextSaveGState(c);
+    [[UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:15.5] addClip];
+    PSVideoGradient(c,bounds,PSVideoThemePalette(@"v_mintflow",on),NO);
+    CGContextRestoreGState(c);
+}
+static inline void PSVideoFlowTrack(CGContextRef c, BOOL on) {
+    PSVideoFlowBase(c,on);
+    for (NSUInteger i=0;i<3;i++) {
+        CGFloat alpha=i==0?.34:(i==1?.64:.96);
+        PSVideoPaint(PSVideoFlowLinePath(i,on),nil,PSVideoColor(0xFFFFFF,alpha),2.6);
+    }
+}
+static inline void PSVideoFlowThumb(CGContextRef c, BOOL on) {
+    // Rotationally symmetric 25-point pale ring around a 17-point white core.
+    // One-point image margin keeps the complete circle in the 27-point canvas.
+    PSVideoOval(CGRectMake(1,1,25,25),PSVideoColor(on?0xD5E5CD:0xC2C4C3,on?.82:.70),nil,0);
+    PSVideoOval(CGRectMake(5,5,17,17),PSVideoColor(0xFFFFFF,1),nil,0);
+}
+static inline UIImage *PSVideoFlowImage(BOOL on, BOOL thumb, BOOL neutral) {
+    CGSize size=thumb?CGSizeMake(27,27):CGSizeMake(51,31);
+    UIGraphicsImageRendererFormat *format=[[UIGraphicsImageRendererFormat alloc] init];
+    format.scale=2; format.opaque=NO;
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGContextRef c=rc.CGContext; CGContextSaveGState(c);
+        CGContextSetShouldAntialias(c,YES);
+        [[UIBezierPath bezierPathWithRoundedRect:(CGRect){CGPointZero,size} cornerRadius:size.height/2] addClip];
+        if (thumb) PSVideoFlowThumb(c,on);
+        else if (neutral) PSVideoFlowBase(c,on);
+        else PSVideoFlowTrack(c,on);
+        CGContextRestoreGState(c);
+    }];
+}
+static inline UIImage *PSVideoFlowBaseImage(BOOL on) {
+    return PSVideoFlowImage(on,NO,YES);
 }
 
 static inline void PSVideoSpectralTrack(CGContextRef c, BOOL on) {
@@ -553,11 +872,13 @@ static inline void PSVideoIceThumb(CGContextRef c, BOOL on) {
     PSVideoArc(CGPointMake(13.5,13.5),11,3.6,4.7,PSVideoColor(0xFFFFFF,.85),.75);
 }
 
-// Public renderer: 8 themes x 2 states x 2 parts = 32 complete static variants.
+// Public renderer: 9 themes x 2 states x 2 parts = 36 complete static variants.
 // This does not start animations or cache full images. Runtime may overlay its
 // own bounded vector motion while Reduce Motion / stopped loops keep this base.
 static inline UIImage *PSVideoThemeImage(NSString *theme, BOOL on, BOOL thumb) {
     if (!PSIsVideoTheme(theme)) return nil;
+    if ([theme isEqualToString:@"v_susanoonight"]) return PSVideoWideArmorImage(on,thumb,NO);
+    if ([theme isEqualToString:@"v_mintflow"]) return PSVideoFlowImage(on,thumb,NO);
     CGSize size=thumb?CGSizeMake(27,27):CGSizeMake(51,31);
     UIGraphicsImageRendererFormat *format=[[UIGraphicsImageRendererFormat alloc] init];
     format.scale=2;

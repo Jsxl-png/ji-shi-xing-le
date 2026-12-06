@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict static validation of native rootless/RootHide 0.2.3 debs; no packaged code is run.
+"""Strict static validation of native rootless/RootHide 0.2.4 debs; no packaged code is run.
 
 Optional --store-icon verifies the separately published 512px release PNG.
 The package alone cannot prove that its HTTPS release asset exists remotely.
@@ -44,7 +44,7 @@ def parse_control(text):
 def verify_control(fields, expected_tag=None, scheme='rootless'):
     contract = variant_contract(scheme)
     assert fields['Package'] == 'com.penggg.dynamicswitch'
-    assert fields['Version'] == '0.2.3'
+    assert fields['Version'] == '0.2.4'
     assert fields['Architecture'] == contract['architecture'], ('Native package architecture', scheme)
     assert fields['Author'] == '鹏gg'
     assert fields['Description'].startswith(DESCRIPTION), 'Chinese final-16-theme package description'
@@ -212,7 +212,7 @@ def verify_package(path, source_root=ROOT, store_icon=None, expected_tag=None, s
                     'PengSwitchPrefs': fatcheck((bundle / 'PengSwitchPrefs').read_bytes(), 'PengSwitchPrefs', scheme)}
         info = plistlib.loads((bundle / 'Info.plist').read_bytes())
         for key, value in {'NSPrincipalClass': 'PSPrefsController', 'CFBundleExecutable': 'PengSwitchPrefs',
-                           'CFBundleShortVersionString': '0.2.3', 'CFBundleVersion': '6',
+                           'CFBundleShortVersionString': '0.2.4', 'CFBundleVersion': '7',
                            'MinimumOSVersion': '15.0', 'CFBundleIconFile': 'icon.png'}.items():
             assert info[key] == value, (key, info.get(key))
         icons = {}
@@ -236,7 +236,7 @@ def verify_package(path, source_root=ROOT, store_icon=None, expected_tag=None, s
         verify_png(image, 512)
         assert image == generator.icon_png(512), 'Store asset must use same original purple-toggle-v1 artwork'
         store_result = {'verified': True, 'size': 512, 'sha256': hashlib.sha256(image).hexdigest()}
-    return {'result': 'PASS', 'scheme': scheme, 'version': '0.2.3', 'scope': VALIDATION_SCOPE, 'theme_count': len(KEYS), 'bytes': path.stat().st_size,
+    return {'result': 'PASS', 'scheme': scheme, 'version': '0.2.4', 'scope': VALIDATION_SCOPE, 'theme_count': len(KEYS), 'bytes': path.stat().st_size,
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'binaries': binaries,
             'icons': icons, 'store_icon': store_result, 'payload_members': member_count,
             'info': info, 'control': control, 'static_only': True, 'device_tested': False}

@@ -79,7 +79,12 @@ class PrefsContractTests(unittest.TestCase):
         self.assertIn('@"Library"',commit)
         self.assertIn('@"VideoPath"',commit)
         self.assertNotIn('Enabled',commit)
-        self.assertIn('PMReferences(current)',body)
+        # A failed commit/rollback can be ambiguous. Keep the owned copy;
+        # never unlink potentially referenced media after attempting to commit.
+        after_commit = body.split('BOOL committed = [self write:',1)[1]
+        self.assertIn('if (!committed && !commitError)',after_commit)
+        self.assertIn('finish(commitError)',after_commit)
+        self.assertNotIn('PMUnlinkOwned',after_commit)
 
     def test_main_thread_and_lifecycle(self):
         self.assertIn('dispatch_async(dispatch_get_main_queue()',STORE)

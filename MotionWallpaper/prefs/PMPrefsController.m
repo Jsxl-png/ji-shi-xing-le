@@ -5,6 +5,361 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVKit/AVKit.h>
 #import <math.h>
+#import <AVFoundation/AVFoundation.h>
+#import <sys/stat.h>
+#import <notify.h>
+#import <stdlib.h>
+#import "../PMDiagnostics.h"
+
+static NSString *PMDiagnosticYes(uint64_t value, unsigned bit) {
+    return (value & PM_DIAG_BIT(bit)) ? @"是" : @"否";
+}
+static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *scenes) {
+    NSMutableString *text = [NSMutableString stringWithFormat:
+        @"当前快照；设置在前台时，桌面和锁屏暂停属于正常情况。\n"
+         "已注入：%@；启动钩子：%@\n启动回调：%@；运行就绪：%@\n"
+         "配置同步：%@；字典读取：%@；空域：%@\n"
+         "运行端总开关：%@；读取结果：%llu（尝试%llu）\n"
+         "屏幕已知/亮屏：%@/%@；dim/触摸停用/blank：%@/%@/%@\n"
+         "只读授权返回成功：%@（不等于文件可读）\nUID为mobile：%@；音频中断：%@\n",
+        PMDiagnosticYes(runtime,8),PMDiagnosticYes(runtime,9),PMDiagnosticYes(runtime,10),PMDiagnosticYes(runtime,11),
+        PMDiagnosticYes(runtime,12),PMDiagnosticYes(runtime,13),PMDiagnosticYes(runtime,15),PMDiagnosticYes(runtime,14),
+        (unsigned long long)PM_DIAG_PREFS_ERROR(runtime),(unsigned long long)PM_DIAG_ATTEMPT(runtime),
+        PMDiagnosticYes(runtime,16),PMDiagnosticYes(runtime,17),PMDiagnosticYes(runtime,18),PMDiagnosticYes(runtime,19),PMDiagnosticYes(runtime,20),
+        PMDiagnosticYes(runtime,22),PMDiagnosticYes(runtime,23),PMDiagnosticYes(runtime,21)];
+    for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
+        uint64_t state = scenes[i].unsignedLongLongValue;
+        [text appendFormat:@"\n%@：开%@ 选%@ 读%@\n宿主%@ 可见%@ 资格%@ 挂载%@\n播放器%@ 就绪%@ 出帧%@ 播放%@ 失败%@\n文件检查码%llu / errno%llu\n",
+            PMSceneTitle(PMScenes()[i]),PMDiagnosticYes(state,0),PMDiagnosticYes(state,1),PMDiagnosticYes(state,2),
+            PMDiagnosticYes(state,3),PMDiagnosticYes(state,4),PMDiagnosticYes(state,5),PMDiagnosticYes(state,6),
+            PMDiagnosticYes(state,7),PMDiagnosticYes(state,8),PMDiagnosticYes(state,9),PMDiagnosticYes(state,13),PMDiagnosticYes(state,12),
+            (unsigned long long)PM_DIAG_SCENE_ERROR(state),(unsigned long long)PM_DIAG_SCENE_ERRNO(state)];
+    }
+    [text appendString:@"\n未见可见宿主或出帧不单独证明故障；出帧也不证明未被其他层遮挡。诊断不包含路径、文件名或视频内容。"];
+    return text;
+}
+
+// Explicit one-shot request. No persistent polling, file writes or preference mutation.
+@interface PMDiagnosticRequest : NSObject {
+    int _tokens[9];
+    uint64_t _nonce;
+    BOOL _completed;
+}
+@property(nonatomic,copy) void (^completion)(NSString *);
+- (void)startWithCompletion:(void (^)(NSString *))completion;
+- (void)cancel;
+@end
+@implementation PMDiagnosticRequest
+- (instancetype)init {
+    if ((self = [super init])) for (NSUInteger i = 0; i < 9; ++i) _tokens[i] = NOTIFY_TOKEN_INVALID;
+    return self;
+}
+- (void)cancel {
+    _completed = YES;
+    for (NSUInteger i = 0; i < 9; ++i) {
+        if (_tokens[i] != NOTIFY_TOKEN_INVALID) notify_cancel(_tokens[i]);
+        _tokens[i] = NOTIFY_TOKEN_INVALID;
+    }
+    self.completion = nil;
+}
+- (void)dealloc { [self cancel]; }
+- (void)finishMessage:(NSString *)message {
+    if (_completed) return;
+    void (^completion)(NSString *) = self.completion;
+    [self cancel];
+    if (completion) completion(message);
+}
+- (void)readResponse {
+    if (_completed) return;
+    uint64_t before = 0, after = 0, runtime = 0;
+    if (notify_get_state(_tokens[8],&before) != NOTIFY_STATUS_OK || before != _nonce) return;
+    if (notify_get_state(_tokens[1],&runtime) != NOTIFY_STATUS_OK) {
+        [self finishMessage:@"运行时已响应，但无法读取完整诊断状态；未把失败当成关闭。"]; return;
+    }
+    NSMutableArray<NSNumber *> *scenes = [NSMutableArray array];
+    for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
+        uint64_t state = 0;
+        if (notify_get_state(_tokens[i+2],&state) != NOTIFY_STATUS_OK) {
+            [self finishMessage:@"运行时已响应，但场景诊断状态不完整；请稍后手动重试。"]; return;
+        }
+        [scenes addObject:@(state)];
+    }
+    if (notify_get_state(_tokens[8],&after) != NOTIFY_STATUS_OK || after != _nonce || before != after) return;
+    if ((runtime & UINT64_C(255)) != PM_DIAG_VERSION || !(runtime & PM_DIAG_INJECTED)) {
+        [self finishMessage:@"收到不兼容或不完整的运行诊断响应，不能据此判断背景运行状态。"]; return;
+    }
+    [self finishMessage:PMDiagnosticDescription(runtime,scenes)];
+}
+- (void)startWithCompletion:(void (^)(NSString *))completion {
+    NSCAssert(NSThread.isMainThread,@"Runtime diagnostics must be requested on main");
+    if (_completed || self.completion) return;
+    self.completion = completion;
+    BOOL registered = notify_register_check(PM_DIAG_REQUEST,&_tokens[0]) == NOTIFY_STATUS_OK &&
+        notify_register_check(PM_DIAG_RUNTIME,&_tokens[1]) == NOTIFY_STATUS_OK;
+    for (NSUInteger i = 0; registered && i < PM_DIAG_SCENE_COUNT; ++i) {
+        NSString *name = [NSString stringWithFormat:@"%s%lu",PM_DIAG_SCENE_PREFIX,(unsigned long)i];
+        registered = notify_register_check(name.UTF8String,&_tokens[i+2]) == NOTIFY_STATUS_OK;
+    }
+    __weak PMDiagnosticRequest *weakSelf = self;
+    if (registered) registered = notify_register_dispatch(PM_DIAG_RESPONSE,&_tokens[8],dispatch_get_main_queue(),^(__unused int token) {
+        [weakSelf readResponse];
+    }) == NOTIFY_STATUS_OK;
+    if (!registered) { [self finishMessage:@"无法建立运行诊断通知通道；未修改任何素材或设置。"]; return; }
+    arc4random_buf(&_nonce,sizeof(_nonce)); if (!_nonce) _nonce = 1;
+    if (notify_set_state(_tokens[0],_nonce) != NOTIFY_STATUS_OK || notify_post(PM_DIAG_REQUEST) != NOTIFY_STATUS_OK) {
+        [self finishMessage:@"运行诊断请求发送失败，无法判断注入或背景状态。"]; return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1500 * NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+        PMDiagnosticRequest *request = weakSelf;
+        [request finishMessage:@"1.5秒内未收到本次运行时响应。可能是未注入、未启动、进程忙或通知通道受限，不能仅凭超时确定原因。请确认安装的是同版普通无根/RootHide包并已按安装提示注销；不要清空偏好或重新导入。"];
+    });
+}
+@end
+
+// Private, per-library service: no player, preference/media write, or directory scan.
+static const NSUInteger PMThumbnailConcurrency = 2;
+static const NSUInteger PMThumbnailPendingLimit = 24;
+static const NSUInteger PMThumbnailPixelLimit = 320;
+static const NSUInteger PMThumbnailCacheBytes = 8 * 1024 * 1024;
+
+static NSString *PMThumbnailFingerprint(NSString *path) {
+    // Reuse the UUID/direct-child/extension and real-ancestor safety gate,
+    // including only the exact system /var alias. Never weaken it for images.
+    if (![PMStore readable:path]) return nil;
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation,&st) != 0 || !S_ISREG(st.st_mode) ||
+        S_ISLNK(st.st_mode) || st.st_size <= 0) return nil;
+    return [NSString stringWithFormat:@"%@|%llu|%llu|%lld|%lld.%ld|%lld.%ld",path,
+        (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,(long long)st.st_size,
+        (long long)st.st_mtimespec.tv_sec,st.st_mtimespec.tv_nsec,
+        (long long)st.st_ctimespec.tv_sec,st.st_ctimespec.tv_nsec];
+}
+
+@interface PMThumbnailRequest : NSObject
+@property(atomic) BOOL cancelled;
+@property(atomic,strong) AVURLAsset *asset;
+@property(atomic,strong) AVAssetImageGenerator *generator;
+@property(nonatomic,copy) NSString *path;
+@property(nonatomic,copy) void (^completion)(UIImage *, BOOL);
+@property(nonatomic,strong) dispatch_source_t watchdog;
+- (void)cancel;
+@end
+@implementation PMThumbnailRequest
+- (void)cancel {
+    self.cancelled = YES;
+    [self.asset cancelLoading]; [self.generator cancelAllCGImageGeneration];
+    self.completion = nil;
+    if (self.watchdog) { dispatch_source_cancel(self.watchdog); self.watchdog = nil; }
+}
+@end
+
+@interface PMThumbnailService : NSObject
+@property(nonatomic,strong) NSMutableArray<PMThumbnailRequest *> *pending;
+@property(nonatomic,strong) NSMutableSet<PMThumbnailRequest *> *active;
+@property(nonatomic,strong) NSCache<NSString *,id> *cache;
+@property(nonatomic,strong) NSMutableArray<NSString *> *cacheKeys;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *cacheCosts;
+@property(nonatomic) NSUInteger cacheBytes;
+@property(nonatomic,strong) dispatch_queue_t worker;
+- (PMThumbnailRequest *)requestPath:(NSString *)path completion:(void (^)(UIImage *, BOOL))completion;
+- (void)cancelRequest:(PMThumbnailRequest *)request;
+- (void)cancelAll;
+@end
+
+@implementation PMThumbnailService
+- (instancetype)init {
+    if ((self = [super init])) {
+        _pending = [NSMutableArray array]; _active = [NSMutableSet set];
+        _cache = [[NSCache alloc] init]; _cache.countLimit = 48; _cache.totalCostLimit = PMThumbnailCacheBytes;
+        _cacheKeys = [NSMutableArray array]; _cacheCosts = [NSMutableDictionary dictionary];
+        _worker = dispatch_queue_create("com.penggg.motionwallpaper.thumbnails",DISPATCH_QUEUE_CONCURRENT);
+    }
+    return self;
+}
+- (PMThumbnailRequest *)requestPath:(NSString *)path completion:(void (^)(UIImage *, BOOL))completion {
+    NSCAssert(NSThread.isMainThread,@"Thumbnail scheduling must run on main");
+    if (!path.length || self.pending.count >= PMThumbnailPendingLimit) return nil;
+    PMThumbnailRequest *request = [[PMThumbnailRequest alloc] init];
+    request.path = path; request.completion = completion;
+    [self.pending addObject:request]; [self pump];
+    return request;
+}
+- (void)cancelRequest:(PMThumbnailRequest *)request {
+    if (!request) return;
+    [request cancel]; [self.pending removeObjectIdenticalTo:request];
+    // Hold active slots until actual worker/cancellation callbacks. Rapid
+    // scrolling must not create unlimited still-draining generators.
+}
+- (void)cancelAll {
+    NSCAssert(NSThread.isMainThread,@"Thumbnail cancellation must run on main");
+    for (PMThumbnailRequest *request in self.pending) [request cancel];
+    [self.pending removeAllObjects];
+    for (PMThumbnailRequest *request in self.active) [request cancel];
+    [self.cache removeAllObjects];
+    [self.cacheKeys removeAllObjects]; [self.cacheCosts removeAllObjects]; self.cacheBytes = 0;
+}
+- (void)cacheImage:(UIImage *)image key:(NSString *)key {
+    NSUInteger cost = image ? CGImageGetBytesPerRow(image.CGImage) * CGImageGetHeight(image.CGImage) : 1;
+    if (cost > PMThumbnailCacheBytes) return;
+    self.cacheBytes -= [self.cacheCosts[key] unsignedIntegerValue];
+    [self.cacheKeys removeObject:key]; [self.cacheCosts removeObjectForKey:key];
+    // NSCache limits alone are advisory. This FIFO ledger enforces hard bounds,
+    // including negative-cache entries, even if NSCache chooses not to evict.
+    while (self.cacheKeys.count && (self.cacheKeys.count >= 48 || self.cacheBytes + cost > PMThumbnailCacheBytes)) {
+        NSString *oldest = self.cacheKeys.firstObject;
+        self.cacheBytes -= [self.cacheCosts[oldest] unsignedIntegerValue];
+        [self.cache removeObjectForKey:oldest]; [self.cacheCosts removeObjectForKey:oldest];
+        [self.cacheKeys removeObjectAtIndex:0];
+    }
+    [self.cacheKeys addObject:key]; self.cacheCosts[key] = @(cost); self.cacheBytes += cost;
+    [self.cache setObject:image ?: NSNull.null forKey:key cost:cost];
+}
+- (void)finish:(PMThumbnailRequest *)request image:(UIImage *)image readable:(BOOL)readable cacheKey:(NSString *)key {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self.active containsObject:request]) return;
+        if (request.watchdog) { dispatch_source_cancel(request.watchdog); request.watchdog = nil; }
+        [self.active removeObject:request];
+        request.asset = nil; request.generator = nil;
+        if (!request.cancelled) {
+            // Cache failures too, but never a changed/deleted file. A new
+            // fingerprint cannot hit an old success or failure.
+            if (key) [self cacheImage:image key:key];
+            void (^completion)(UIImage *, BOOL) = request.completion;
+            request.completion = nil;
+            if (completion) completion(image,readable);
+        }
+        [self pump];
+    });
+}
+- (void)pump {
+    while (self.active.count < PMThumbnailConcurrency && self.pending.count) {
+        PMThumbnailRequest *request = self.pending.firstObject;
+        [self.pending removeObjectAtIndex:0];
+        if (request.cancelled) continue;
+        [self.active addObject:request];
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+        request.watchdog = timer;
+        dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,12 * NSEC_PER_SEC),DISPATCH_TIME_FOREVER,NSEC_PER_SEC / 4);
+        __weak PMThumbnailRequest *weakRequest = request;
+        dispatch_source_set_event_handler(timer, ^{
+            PMThumbnailRequest *timedOut = weakRequest;
+            void (^completion)(UIImage *, BOOL) = timedOut.completion;
+            [timedOut cancel];
+            if (completion) completion(nil,YES);
+            // Cancellation is not completion: keep this slot until AVFoundation
+            // acknowledges it, even if a corrupt asset never responds.
+        });
+        dispatch_resume(timer);
+        dispatch_async(self.worker, ^{ @autoreleasepool { [self start:request]; } });
+    }
+}
+- (void)start:(PMThumbnailRequest *)request {
+    if (request.cancelled) { [self finish:request image:nil readable:NO cacheKey:nil]; return; }
+    NSString *key = PMThumbnailFingerprint(request.path);
+    if (!key) { [self finish:request image:nil readable:NO cacheKey:nil]; return; }
+    id cached = [self.cache objectForKey:key];
+    if (cached) { [self finish:request image:cached == NSNull.null ? nil : cached readable:YES cacheKey:nil]; return; }
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:request.path]
+        options:@{AVURLAssetPreferPreciseDurationAndTimingKey:@NO}];
+    request.asset = asset;
+    if (request.cancelled) { [asset cancelLoading]; [self finish:request image:nil readable:NO cacheKey:nil]; return; }
+    [asset loadTracksWithMediaType:AVMediaTypeVideo completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *error) {
+        dispatch_async(self.worker, ^{ @autoreleasepool {
+            if (request.cancelled || error || !tracks.count) {
+                BOOL unchanged = [PMThumbnailFingerprint(request.path) isEqual:key];
+                [self finish:request image:nil readable:unchanged cacheKey:unchanged ? key : nil]; return;
+            }
+            // duration may perform I/O, hence it is read ONLY on the worker.
+            // Stay inside even a sub-second clip; unknown duration uses zero.
+            double duration = CMTimeGetSeconds(asset.duration);
+            double seconds = isfinite(duration) && duration > 0 ? fmin(1.0,duration * 0.1) : 0;
+            AVAssetImageGenerator *generator = [[AVAssetImageGenerator alloc] initWithAsset:asset];
+            generator.appliesPreferredTrackTransform = YES;
+            generator.maximumSize = CGSizeMake(PMThumbnailPixelLimit,PMThumbnailPixelLimit);
+            generator.requestedTimeToleranceBefore = CMTimeMakeWithSeconds(0.5,600);
+            generator.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(0.5,600);
+            request.generator = generator;
+            if (request.cancelled) {
+                [generator cancelAllCGImageGeneration]; [self finish:request image:nil readable:NO cacheKey:nil]; return;
+            }
+            [generator generateCGImagesAsynchronouslyForTimes:@[[NSValue valueWithCMTime:CMTimeMakeWithSeconds(seconds,600)]]
+                completionHandler:^(__unused CMTime requested, CGImageRef image, __unused CMTime actual,
+                                    AVAssetImageGeneratorResult result, __unused NSError *imageError) {
+                // The callback's CGImage is borrowed; retain across dispatch,
+                // then release exactly once. UIKit views are touched only on main.
+                CGImageRef retained = image ? CGImageRetain(image) : NULL;
+                dispatch_async(self.worker, ^{ @autoreleasepool {
+                    UIImage *thumbnail = nil;
+                    if (!request.cancelled && result == AVAssetImageGeneratorSucceeded && retained &&
+                        CGImageGetWidth(retained) <= PMThumbnailPixelLimit && CGImageGetHeight(retained) <= PMThumbnailPixelLimit)
+                        thumbnail = [UIImage imageWithCGImage:retained scale:1 orientation:UIImageOrientationUp];
+                    if (retained) CGImageRelease(retained);
+                    BOOL unchanged = [PMThumbnailFingerprint(request.path) isEqual:key];
+                    [self finish:request image:unchanged ? thumbnail : nil readable:unchanged cacheKey:unchanged ? key : nil];
+                } });
+            }];
+            // Close the check/submit race with page-close cancellation.
+            if (request.cancelled) [generator cancelAllCGImageGeneration];
+        } });
+    }];
+    if (request.cancelled) [asset cancelLoading];
+}
+@end
+
+@interface PMVideoCell : UITableViewCell
+@property(nonatomic,strong) UIImageView *thumbnailView;
+@property(nonatomic,strong) UILabel *nameLabel;
+@property(nonatomic,strong) UILabel *statusLabel;
+@property(nonatomic,copy) NSString *representedPath;
+@property(nonatomic,strong) NSUUID *binding;
+@property(nonatomic,strong) PMThumbnailRequest *thumbnailRequest;
+@property(nonatomic,weak) PMThumbnailService *thumbnailService;
+- (void)cancelThumbnail;
+- (void)showThumbnail:(UIImage *)image readable:(BOOL)readable;
+@end
+@implementation PMVideoCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:identifier])) {
+        _thumbnailView = [[UIImageView alloc] init]; _thumbnailView.clipsToBounds = YES;
+        _thumbnailView.layer.cornerRadius = 8; _thumbnailView.backgroundColor = UIColor.tertiarySystemFillColor;
+        _thumbnailView.tintColor = UIColor.secondaryLabelColor;
+        _thumbnailView.isAccessibilityElement = NO;
+        _nameLabel = [[UILabel alloc] init]; _statusLabel = [[UILabel alloc] init];
+        _nameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        _statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+        _nameLabel.numberOfLines = 2; _nameLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        _statusLabel.numberOfLines = 0; _statusLabel.textColor = UIColor.secondaryLabelColor;
+        _nameLabel.adjustsFontForContentSizeCategory = YES; _statusLabel.adjustsFontForContentSizeCategory = YES;
+        UIStackView *labels = [[UIStackView alloc] initWithArrangedSubviews:@[_nameLabel,_statusLabel]];
+        labels.axis = UILayoutConstraintAxisVertical; labels.spacing = 4;
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_thumbnailView,labels]];
+        row.alignment = UIStackViewAlignmentCenter; row.spacing = 12; row.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.contentView addSubview:row];
+        UILayoutGuide *guide = self.contentView.layoutMarginsGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [_thumbnailView.widthAnchor constraintEqualToConstant:88],[_thumbnailView.heightAnchor constraintEqualToConstant:66],
+            [row.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor],[row.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor],
+            [row.topAnchor constraintEqualToAnchor:guide.topAnchor constant:4],[row.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-4]]];
+        [self showThumbnail:nil readable:YES];
+    }
+    return self;
+}
+- (void)cancelThumbnail {
+    [self.thumbnailService cancelRequest:self.thumbnailRequest];
+    self.thumbnailRequest = nil; self.binding = nil;
+}
+- (void)prepareForReuse {
+    [super prepareForReuse]; [self cancelThumbnail];
+    self.representedPath = nil; self.nameLabel.text = nil; self.accessoryType = UITableViewCellAccessoryNone;
+    [self showThumbnail:nil readable:YES];
+}
+- (void)showThumbnail:(UIImage *)image readable:(BOOL)readable {
+    self.thumbnailView.image = image ?: [UIImage systemImageNamed:readable ? @"video" : @"exclamationmark.triangle"];
+    self.thumbnailView.contentMode = image ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
+    self.statusLabel.text = !readable ? @"文件丢失或不可读 · 可删除后重新导入" :
+        (image ? @"选择 · 预览 · 删除" : @"缩略图暂不可用 · 仍可选择、预览或删除");
+}
+@end
 
 static void PMAlert(UIViewController *controller, NSString *message) {
     NSCAssert(NSThread.isMainThread, @"UI must run on the main thread");
@@ -90,6 +445,9 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
 @property(nonatomic) BOOL readErrorNeedsAlert;
 @property(nonatomic,strong) PMImportResults *importResults;
 @property(nonatomic,weak) UINavigationController *presentationNavigation;
+@property(nonatomic,strong) PMThumbnailService *thumbnails;
+@property(nonatomic) NSUInteger thumbnailEpoch;
+@property(nonatomic) BOOL thumbnailsVisible;
 - (instancetype)initWithScene:(NSString *)scene;
 - (void)presentPendingFeedback;
 @end
@@ -99,6 +457,7 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
 @property(nonatomic,strong) NSError *readError;
 @property(nonatomic) BOOL readErrorNeedsAlert;
 @property(nonatomic,strong) PMImportResults *importResults;
+@property(nonatomic,strong) PMDiagnosticRequest *diagnosticRequest;
 - (void)reloadValues;
 - (void)presentPendingFeedback;
 @end
@@ -131,6 +490,10 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
     [super viewWillAppear:animated];
     [self reloadValues];
 }
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.diagnosticRequest cancel]; self.diagnosticRequest = nil;
+}
 - (void)reloadValues {
     NSError *error = nil;
     NSDictionary *stored = [PMStore read:&error];
@@ -156,7 +519,7 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
     }
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { (void)tableView; return 7; }
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { (void)tableView; return section == 0 ? 1 : 4; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { (void)tableView; return section == 0 ? 2 : 4; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView; return section == 0 ? @"总开关" : PMSceneTitle(PMScenes()[section-1]);
 }
@@ -165,7 +528,12 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
     if (section == 0 && self.readError) return @"设置暂时无法读取：保留上次显示，不代表已关闭。请返回后重新打开此页重试；未确认前暂停修改。";
     if (section == 0) return @"默认全部关闭且静音。关闭总开关立即停止播放，保留各场景配置。配置会自动保存，不需要重启设置。";
     if (section == 1) return @"消息、选项及清除背景是否呈现，取决于系统通知界面及运行时适配；开启设置不代表所有系统版本均支持。";
-    if (section == 6) return @"鹏gg · 0.1.1 build2\n独立插件，不读取或迁移其他插件的设置。仅选择所需视频即可，无需授予完整相册权限。播放声音可能影响其他音频。";
+    if (section == 6) {
+        NSBundle *bundle = [NSBundle bundleForClass:PMPrefsController.class];
+        NSString *version = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"—";
+        NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"—";
+        return [NSString stringWithFormat:@"鹏gg · %@ build%@\n独立插件，不读取或迁移其他插件的设置。仅选择所需视频即可，无需授予完整相册权限。播放声音可能影响其他音频。",version,build];
+    }
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
@@ -175,7 +543,14 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     NSString *scene = index.section ? PMScenes()[index.section-1] : nil;
-    if (!index.section || index.row == 0 || index.row == 2) {
+    if (!index.section && index.row == 1) {
+        cell.textLabel.text = @"运行诊断";
+        cell.detailTextLabel.text = self.diagnosticRequest ? @"正在请求…" : @"只读检查";
+        cell.textLabel.textColor = self.view.tintColor;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.userInteractionEnabled = self.diagnosticRequest == nil;
+    } else if (!index.section || index.row == 0 || index.row == 2) {
         NSString *key = !index.section ? @"Enabled" : PMKey(scene,index.row == 0 ? @"Enabled" : @"SoundEnabled");
         cell.textLabel.text = !index.section ? @"启用全局开关" : (index.row == 0 ? @"启用此背景" : @"播放声音");
         UISwitch *toggle = [[UISwitch alloc] init]; toggle.on = [self.values[key] boolValue];
@@ -215,6 +590,28 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
     }
     return cell;
 }
+- (void)runDiagnostics {
+    if (self.diagnosticRequest || !PMCanPresentFeedback(self)) return;
+    PMDiagnosticRequest *request = [[PMDiagnosticRequest alloc] init];
+    self.diagnosticRequest = request; [self.tableView reloadData];
+    __weak PMSettingsTable *weakSelf = self;
+    [request startWithCompletion:^(NSString *message) {
+        PMSettingsTable *host = weakSelf;
+        if (!host) return;
+        host.diagnosticRequest = nil; [host.tableView reloadData];
+        if (!PMCanPresentFeedback(host)) return;
+        NSBundle *bundle = [NSBundle bundleForClass:PMPrefsController.class];
+        NSString *version = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"—";
+        NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"—";
+        NSString *report = [NSString stringWithFormat:@"鹏的动态壁纸 %@ build%@\n%@",version,build,message];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"运行诊断" message:report preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"复制诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            UIPasteboard.generalPasteboard.string = report;
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+        [host presentViewController:alert animated:YES completion:nil];
+    }];
+}
 - (BOOL)save:(NSString *)key value:(id)value {
     if (self.readError) { [self.tableView reloadData]; return NO; }
     NSError *error = nil; BOOL ok = [PMStore write:@{key:value} error:&error];
@@ -239,6 +636,7 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
 - (void)sliderFinished:(UISlider *)slider { [self save:slider.accessibilityIdentifier value:@(slider.value)]; }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index {
     [tableView deselectRowAtIndexPath:index animated:YES];
+    if (!index.section && index.row == 1) { [self runDiagnostics]; return; }
     if (index.section && index.row == 1) {
         PMLibraryController *library = [[PMLibraryController alloc] initWithScene:PMScenes()[index.section-1]];
         library.importResults = self.importResults;
@@ -257,10 +655,29 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = [PMSceneTitle(self.scene) stringByAppendingString:@"素材库"];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemTrash target:self action:@selector(clearLibrary)];
-    self.tableView.rowHeight = UITableViewAutomaticDimension; self.tableView.estimatedRowHeight = 56;
+    self.tableView.rowHeight = UITableViewAutomaticDimension; self.tableView.estimatedRowHeight = 90;
+    [self.tableView registerClass:PMVideoCell.class forCellReuseIdentifier:@"PMVideoThumbnail"];
+    self.thumbnails = [[PMThumbnailService alloc] init];
 }
 - (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated]; self.presentationNavigation = self.navigationController; [self reloadLibrary];
+    [super viewWillAppear:animated]; self.thumbnailsVisible = YES;
+    self.presentationNavigation = self.navigationController; [self reloadLibrary];
+}
+- (void)invalidateThumbnails {
+    self.thumbnailEpoch++;
+    [self.thumbnails cancelAll];
+    for (UITableViewCell *cell in self.tableView.visibleCells) if ([cell isKindOfClass:PMVideoCell.class]) {
+        PMVideoCell *video = (PMVideoCell *)cell;
+        [video cancelThumbnail]; [video showThumbnail:nil readable:YES];
+    }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated]; self.thumbnailsVisible = NO; [self invalidateThumbnails];
+}
+- (void)didReceiveMemoryWarning {
+    [super didReceiveMemoryWarning];
+    // Drop decoded images and pending work, without immediately decoding again.
+    [self invalidateThumbnails];
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
@@ -278,6 +695,7 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
     }
 }
 - (void)reloadLibrary {
+    [self invalidateThumbnails];
     NSError *error = nil; NSDictionary *stored = [PMStore read:&error];
     if (stored) {
         self.values = stored;
@@ -305,11 +723,20 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
     (void)tableView;
     if (section == 0 && self.readError) return @"素材库暂时无法读取或保存：保留上次显示，并暂停导入、选择和删除。请返回后重新打开此页确认。";
     if (section == 0) return @"从相册或文件导入最大 1 GB 的视频；会复制到本插件专用目录。导入成功自动选中，不会自动打开任何开关。iCloud 文件可能需要先下载。";
-    if (section == 1) return @"轻点视频可选择、预览或删除，也可左滑删除。删除只移除此场景的引用；其他场景仍在使用的视频不会从磁盘删除。预览遵循此场景的声音开关和音量。";
+    if (section == 1) return @"轻点视频可选择、预览或删除，也可左滑删除。删除只移除此场景的引用；其他场景仍在使用的视频不会从磁盘删除。预览遵循此场景的声音开关和音量。缩略图仅表示设置内可解码，不代表系统背景进程可读或场景已生效。";
     return @"取消选择保留素材库和场景开关。清空素材库需点右上角垃圾桶并确认。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
-    (void)tableView;
+    if (index.section == 1 && self.entries.count && index.row < (NSInteger)self.entries.count) {
+        NSDictionary *entry = self.entries[index.row];
+        PMVideoCell *video = [tableView dequeueReusableCellWithIdentifier:@"PMVideoThumbnail" forIndexPath:index];
+        [video cancelThumbnail]; video.thumbnailService = self.thumbnails;
+        video.representedPath = entry[@"path"]; video.nameLabel.text = entry[@"name"];
+        [video showThumbnail:nil readable:[PMStore readable:entry[@"path"]]];
+        video.accessoryType = [entry[@"path"] isEqual:self.values[PMKey(self.scene,@"VideoPath")]] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        video.userInteractionEnabled = !self.busy && !self.readError;
+        return video;
+    }
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.textLabel.numberOfLines = 0; cell.detailTextLabel.numberOfLines = 0;
     cell.textLabel.adjustsFontForContentSizeCategory = YES; cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
@@ -318,21 +745,41 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
         cell.imageView.image = [UIImage systemImageNamed:index.row == 0 ? @"photo.on.rectangle" : @"folder"];
         cell.textLabel.textColor = (self.busy || self.readError) ? UIColor.secondaryLabelColor : self.view.tintColor;
     } else if (index.section == 1) {
-        if (!self.entries.count) {
-            cell.textLabel.text = @"暂无视频"; cell.detailTextLabel.text = @"请先从相册或文件导入。";
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else {
-            NSDictionary *entry = self.entries[index.row]; cell.textLabel.text = entry[@"name"];
-            BOOL readable = [PMStore readable:entry[@"path"]];
-            cell.detailTextLabel.text = readable ? @"选择 · 预览 · 删除" : @"文件丢失或不可读 · 可删除后重新导入";
-            cell.accessoryType = [entry[@"path"] isEqual:self.values[PMKey(self.scene,@"VideoPath")]] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-        }
+        cell.textLabel.text = @"暂无视频"; cell.detailTextLabel.text = @"请先从相册或文件导入。";
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else {
         cell.textLabel.text = @"取消选择当前视频";
         cell.textLabel.textColor = UIColor.systemRedColor;
     }
     cell.userInteractionEnabled = !self.busy && !self.readError;
     return cell;
+}
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)index {
+    (void)tableView;
+    if (!self.thumbnailsVisible || ![cell isKindOfClass:PMVideoCell.class] || index.section != 1 ||
+        index.row >= (NSInteger)self.entries.count) return;
+    PMVideoCell *video = (PMVideoCell *)cell;
+    NSString *path = self.entries[index.row][@"path"];
+    if (![video.representedPath isEqual:path]) return;
+    [video cancelThumbnail];
+    NSUUID *binding = NSUUID.UUID; video.binding = binding;
+    NSUInteger epoch = self.thumbnailEpoch;
+    __weak PMVideoCell *weakVideo = video;
+    __weak PMLibraryController *weakSelf = self;
+    video.thumbnailRequest = [self.thumbnails requestPath:path completion:^(UIImage *image, BOOL readable) {
+        PMLibraryController *host = weakSelf; PMVideoCell *target = weakVideo;
+        // Path alone is insufficient after A -> B -> A reuse. Binding + epoch
+        // reject reordered callbacks, deleted entries and previous page visits.
+        if (!host || !target || !host.thumbnailsVisible || host.thumbnailEpoch != epoch ||
+            target.binding != binding || ![target.representedPath isEqual:path]) return;
+        [target showThumbnail:image readable:readable];
+    }];
+    if (video.thumbnailRequest) video.statusLabel.text = @"正在生成缩略图 · 选择 / 预览 / 删除";
+}
+- (void)tableView:(UITableView *)tableView didEndDisplayingCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)index {
+    (void)index;
+    if ([cell isKindOfClass:PMVideoCell.class] && ![tableView.visibleCells containsObject:cell])
+        [(PMVideoCell *)cell cancelThumbnail];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index {
     [tableView deselectRowAtIndexPath:index animated:YES]; if (self.busy || self.readError) return;

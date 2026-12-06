@@ -18,18 +18,60 @@ static NSString * const PSAssetsPath = @"/var/mobile/Library/Application Support
 static const NSUInteger PSMaxBytes = 16 * 1024 * 1024;
 static UIColor *PSPurple(void) { return [UIColor colorWithRed:.66 green:.43 blue:1 alpha:1]; }
 static UIColor *PSCardColor(void) { return [UIColor colorWithRed:.105 green:.085 blue:.16 alpha:1]; }
+// Text-free artwork behind original copy; no reference assets or custom fonts.
+@interface PSHeaderBackdrop : UIView
+@end
+@implementation PSHeaderBackdrop
++ (Class)layerClass { return CAGradientLayer.class; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        CAGradientLayer *gradient = (CAGradientLayer *)self.layer;
+        UIColor *left = [UIColor colorWithRed:.055 green:.035 blue:.085 alpha:1];
+        UIColor *right = [UIColor colorWithRed:.12 green:.065 blue:.18 alpha:1];
+        gradient.colors = @[(__bridge id)left.CGColor, (__bridge id)right.CGColor];
+        gradient.startPoint = CGPointMake(0, .3); gradient.endPoint = CGPointMake(1, .7);
+        self.layer.cornerRadius = 22; self.clipsToBounds = YES;
+    }
+    return self;
+}
+@end
+// Original text-free navigation artwork; no reference-image assets or custom fonts.
+static UIImage *PSNavigationBackground(void) {
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat]; format.scale = 1; format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(512, 96) format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        UIColor *left = [UIColor colorWithRed:.055 green:.035 blue:.085 alpha:1];
+        UIColor *right = [UIColor colorWithRed:.12 green:.065 blue:.18 alpha:1];
+        NSArray *colors = @[(__bridge id)left.CGColor, (__bridge id)right.CGColor];
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        if (gradient) { CGContextDrawLinearGradient(context.CGContext, gradient, CGPointZero, CGPointMake(512, 96), 0); CGGradientRelease(gradient); }
+        CGColorSpaceRelease(space);
+    }];
+}
+static UIImage *PSNavigationEmblem(void) {
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat]; format.scale = 2; format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(32, 32) format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        (void)context;
+        UIBezierPath *star = [UIBezierPath bezierPath];
+        [star moveToPoint:CGPointMake(16, 2)];
+        [star addLineToPoint:CGPointMake(20, 12)]; [star addLineToPoint:CGPointMake(30, 16)];
+        [star addLineToPoint:CGPointMake(20, 20)]; [star addLineToPoint:CGPointMake(16, 30)];
+        [star addLineToPoint:CGPointMake(12, 20)]; [star addLineToPoint:CGPointMake(2, 16)];
+        [star addLineToPoint:CGPointMake(12, 12)]; [star closePath];
+        [[UIColor colorWithRed:.92 green:.87 blue:1 alpha:1] setStroke];
+        star.lineWidth = 1.4; star.lineJoinStyle = kCGLineJoinRound; [star stroke];
+    }];
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
 static NSArray<NSString *> *PSAssetKeys(void) { return @[@"thumbOn", @"thumbOff", @"trackOn", @"trackOff"]; }
 // Keep state-specific keys absent: PSReadPrefs merges defaults before the shared helper
 // can fall back to a saved legacy thumbScale. Each explicit state override wins alone.
 static NSDictionary *PSDefaults(void) { return @{@"enabled":@NO, @"theme":@"purple", @"continuous":@YES, @"rotate":@YES, @"speed":@2.4, @"thumbScale":@1.0}; }
 static NSString *PSThemeDisplayName(NSString *theme) {
-    NSDictionary<NSString *, NSString *> *names = @{
-        @"purple":@"写轮风·紫", @"blue":@"写轮风·蓝", @"red":@"写轮风·红", @"pink":@"写轮风·粉", @"green":@"写轮风·绿",
-        @"aurora":@"极光", @"sunset":@"日落", @"sakura":@"樱花", @"nebula":@"星云", @"firefly":@"萤火花园", @"rainbow":@"彩虹云", @"coral":@"荧光珊瑚",
-        @"sharingan3":@"写轮眼·三勾玉", @"mangekyo3":@"万花筒·三刃", @"mangekyo6":@"万花筒·六芒",
-        @"icecrystal":@"冰蓝水晶", @"amberpulse":@"琥珀脉冲", @"mintglass":@"薄荷玻璃", @"liquid27":@"iOS 27 · 液态玻璃"
-    };
-    return names[theme] ?: theme;
+    // Use the single canonical catalogue for both legacy and video-style entries.
+    return PSThemeDisplayNames()[theme] ?: theme;
 }
 static BOOL PSRegularFile(NSString *path) {
     struct stat st; return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode);
@@ -312,6 +354,7 @@ static UIImage *PSThumbnail(NSString *path) {
 @property(nonatomic,strong) UILabel *previewStateLabel;
 @property(nonatomic,copy) NSString *pickerKey;
 @property(nonatomic,strong) dispatch_queue_t importQueue;
+- (void)addNavigationHero;
 - (UIStackView *)cardToParent:(UIStackView *)parent;
 - (UIImage *)themeMenuThumbnail:(NSString *)theme;
 - (UIMenu *)themeSelectionMenu;
@@ -329,7 +372,13 @@ static UIImage *PSThumbnail(NSString *path) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"鹏的动态开关";
+    self.title = @""; // Full branding and version are centered in the bottom footer.
+    UINavigationBarAppearance *appearance = [UINavigationBarAppearance new]; [appearance configureWithOpaqueBackground];
+    appearance.backgroundImage = PSNavigationBackground(); appearance.backgroundColor = [UIColor colorWithRed:.08 green:.045 blue:.12 alpha:1]; appearance.shadowColor = UIColor.clearColor;
+    appearance.titleTextAttributes = @{NSForegroundColorAttributeName:UIColor.whiteColor};
+    appearance.backButtonAppearance.normal.titleTextAttributes = @{NSForegroundColorAttributeName:UIColor.whiteColor};
+    self.navigationItem.standardAppearance = appearance; self.navigationItem.scrollEdgeAppearance = appearance; self.navigationItem.compactAppearance = appearance;
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.prefs = PSReadPrefs(); self.assetViews = [NSMutableDictionary dictionary]; self.assetLabels = [NSMutableDictionary dictionary];
     self.tokens = [NSMutableDictionary dictionary]; self.toggles = [NSMutableDictionary dictionary];
     self.thumbScaleSliders = [NSMutableDictionary dictionary]; self.thumbScaleLabels = [NSMutableDictionary dictionary];
@@ -346,12 +395,9 @@ static UIImage *PSThumbnail(NSString *path) {
         [self.stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:18], [self.stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-32],
         [self.stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-36]
     ]];
-    UIStackView *hero = [self card];
-    UILabel *eyebrow = [self label:@"PENG SWITCH  /  ORIGINAL" size:11 color:PSPurple()]; eyebrow.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold]; [hero addArrangedSubview:eyebrow];
-    [hero addArrangedSubview:[self label:@"鹏的动态开关" size:29 color:UIColor.whiteColor]];
-    [hero addArrangedSubview:[self label:@"让每一次切换，都有自己的光。" size:14 color:UIColor.lightGrayColor]];
-    [hero addArrangedSubview:[self label:@"作者 鹏gg  ·  原创动态主题" size:12 color:PSPurple()]];
-    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"默认关闭；开启后应用于允许加载插件的 App 中常见标准 UISwitch" to:hero];
+    [self addNavigationHero];
+    UIStackView *general = [self card];
+    [self addToggle:@"enabled" title:@"启用动态开关" subtitle:@"默认关闭；开启后应用于允许加载插件的 App 中常见标准 UISwitch" to:general];
     UIStackView *previewThemeRow = [UIStackView new]; previewThemeRow.axis = UILayoutConstraintAxisHorizontal; previewThemeRow.spacing = 12; previewThemeRow.distribution = UIStackViewDistributionFillEqually; previewThemeRow.alignment = UIStackViewAlignmentFill; previewThemeRow.accessibilityIdentifier = @"PengSwitchPreviewThemeRow";
     [self.stack addArrangedSubview:previewThemeRow];
     UIStackView *livePreview = [self cardToParent:previewThemeRow]; livePreview.layoutMargins = UIEdgeInsetsMake(14, 12, 14, 12); livePreview.spacing = 10;
@@ -428,7 +474,50 @@ static UIImage *PSThumbnail(NSString *path) {
     }
     UIButton *clear = [self actionButton:@"清除全部自定义素材" action:@selector(clearAllTapped:)]; [clear setTitleColor:[UIColor colorWithRed:1 green:.48 blue:.63 alpha:1] forState:UIControlStateNormal]; [assets addArrangedSubview:clear];
     [self.stack addArrangedSubview:[self label:@"作用范围：允许加载本插件的 App 中常见标准 UISwitch（包括设置中的标准开关），实际覆盖取决于越狱环境及注入配置。\n不保证覆盖 App 自绘开关、非标准控件或控制中心。\n未导入素材或素材无效时，自动回退到所选内置主题。\n通过系统照片选择器按需访问，不读取整个照片库。\n需要兼容的越狱与插件注入环境；不代表所有机型、iOS 版本均已实测或存在可用越狱。" size:12 color:UIColor.lightGrayColor]];
+    // Branding belongs at the scroll-content bottom, never over the controls.
+    UIStackView *footer = [UIStackView new]; footer.axis = UILayoutConstraintAxisVertical; footer.spacing = 8; footer.alignment = UIStackViewAlignmentFill;
+    footer.accessibilityIdentifier = @"PSInformationFooter";
+    footer.layoutMargins = UIEdgeInsetsMake(16, 0, 8, 0); footer.layoutMarginsRelativeArrangement = YES;
+    NSBundle *preferencesBundle = [NSBundle bundleForClass:self.class];
+    id versionValue = [preferencesBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString *version = [versionValue isKindOfClass:NSString.class] && [versionValue length] ? versionValue : @"—";
+    UILabel *footerTitle = [self label:@"鹏的动态开关" size:23 color:UIColor.whiteColor];
+    UILabel *footerAuthor = [self label:@"作者 鹏gg  ·  原创动态主题" size:12 color:PSPurple()];
+    UILabel *footerVersion = [self label:[NSString stringWithFormat:@"版本 %@", version] size:12 color:UIColor.lightGrayColor];
+    UILabel *footerMotto = [self label:@"让每一次切换，都有自己的光。" size:12 color:UIColor.lightGrayColor];
+    UILabel *footerOriginal = [self label:@"PENG SWITCH  /  ORIGINAL" size:11 color:PSPurple()];
+    footerTitle.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    for (UILabel *label in @[footerTitle, footerAuthor, footerVersion, footerMotto, footerOriginal]) {
+        label.textAlignment = NSTextAlignmentCenter; label.adjustsFontForContentSizeCategory = YES;
+        if (label != footerTitle) label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+        [footer addArrangedSubview:label];
+    }
+    [self.stack addArrangedSubview:footer];
     [self refresh];
+}
+- (void)addNavigationHero {
+    PSHeaderBackdrop *hero = [[PSHeaderBackdrop alloc] initWithFrame:CGRectZero]; hero.accessibilityIdentifier = @"PengSwitchNavigationHero";
+    UIStackView *content = [UIStackView new]; content.axis = UILayoutConstraintAxisVertical; content.spacing = 20; content.translatesAutoresizingMaskIntoConstraints = NO;
+    [hero addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:hero.leadingAnchor constant:18], [content.trailingAnchor constraintEqualToAnchor:hero.trailingAnchor constant:-18],
+        [content.topAnchor constraintEqualToAnchor:hero.topAnchor constant:22], [content.bottomAnchor constraintEqualToAnchor:hero.bottomAnchor constant:-24]
+    ]];
+    UIStackView *identity = [UIStackView new]; identity.axis = UILayoutConstraintAxisHorizontal; identity.spacing = 9; identity.alignment = UIStackViewAlignmentCenter;
+    UIImageView *emblem = [[UIImageView alloc] initWithImage:PSNavigationEmblem()]; emblem.contentMode = UIViewContentModeScaleAspectFit; emblem.isAccessibilityElement = NO;
+    [emblem.widthAnchor constraintEqualToConstant:22].active = YES; [emblem.heightAnchor constraintEqualToConstant:22].active = YES;
+    UILabel *section = [self label:@"光影控制台" size:17 color:UIColor.whiteColor]; section.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline]; section.adjustsFontForContentSizeCategory = YES;
+    UILabel *edition = [self label:@"PENG / MOTION" size:10 color:PSPurple()]; edition.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2]; edition.adjustsFontForContentSizeCategory = YES; edition.textAlignment = NSTextAlignmentRight;
+    [identity addArrangedSubview:emblem]; [identity addArrangedSubview:section]; [identity addArrangedSubview:[UIView new]]; [identity addArrangedSubview:edition];
+    [content addArrangedSubview:identity];
+    UILabel *kicker = [self label:@"为每一次切换，添一点不同。" size:11 color:PSPurple()]; kicker.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1]; kicker.adjustsFontForContentSizeCategory = YES;
+    [content addArrangedSubview:kicker];
+    UILabel *headline = [self label:@"轻触之间，\n动感随心流转。" size:29 color:UIColor.whiteColor];
+    headline.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleLargeTitle] scaledFontForFont:[UIFont systemFontOfSize:29 weight:UIFontWeightBold]]; headline.adjustsFontForContentSizeCategory = YES;
+    [content addArrangedSubview:headline];
+    UILabel *detail = [self label:@"拇指独立旋转 · 轨道随心变化\n内置主题与自定义素材，自由搭配。" size:12 color:UIColor.lightGrayColor]; detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; detail.adjustsFontForContentSizeCategory = YES;
+    [content addArrangedSubview:detail];
+    [self.stack addArrangedSubview:hero];
 }
 - (UILabel *)label:(NSString *)text size:(CGFloat)size color:(UIColor *)color {
     UILabel *label = [UILabel new]; label.text = text; label.numberOfLines = 0; label.font = [UIFont systemFontOfSize:size weight:size >= 19 ? UIFontWeightSemibold : UIFontWeightRegular]; label.textColor = color; return label;

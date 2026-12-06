@@ -7,11 +7,13 @@ release ID manually; never rerun automatically. One authorized remote writer is 
 import argparse, hashlib, json, pathlib, subprocess
 from prepare_publication import ASSETS, REPOSITORY, prepare, require
 
-NOTES='''作者：鹏gg。鹏的动态壁纸 0.1.1 / build2，独立插件；偏好持久化与导入显示问题的修复候选版，尚未经设备确认。
+NOTES='''作者：鹏gg。鹏的动态壁纸 0.1.2 / build3，独立插件；SpringBoard 背景运行时与素材库真实缩略图的新修复候选版，尚未经真机确认。
 
-针对“导入后列表/选择不可见”和“离开设置再返回开关显示关闭”的反馈修正偏好读写与界面刷新；保留原有键、偏好域和已有选择，不迁移其他插件、不重置偏好、不自动打开全局或场景开关。离线回归不能代替相册/文件导入、导航返回、设置重启及 SpringBoard 重载的真机验收。
+用户在 0.1.1 / build2 真机上确认：总开关与场景开关离开设置后仍保持开启，素材库预览可播放，但 SpringBoard 六类背景全部不生效。该证据不支持继续将本次故障描述为“开关未持久化”或“导入失败”，也不能据此确认唯一根因。本候选针对 SpringBoard 宿主挂载/可见性与播放路径排查修复，并为素材库列表提供视频真实缩略图；这些新修复仍未真机验证，不声称六场景已修好。
 
-0.1.0 的公开 tag peng-motionwallpaper-build-1 与 commit 9986a3449d09c0ac2a777a786c2886a2ca6ab806 保持不变；本候选只使用新 tag peng-motionwallpaper-build-2。
+保留同一偏好域、全部原有键与已有选择，不迁移其他插件、不清空配置、不自动打开全局/场景开关或声音。继承 0.1.1 的偏好持久化与导入刷新修复，以及干净构建图标回归修复：DEB 中只生成 29/58/87px，512px 商店图标使用源目录外路径。静态检查和合成归档不能代替相册/文件导入、导航返回、设置重启、SpringBoard 重载、真实缩略图和六场景显隐/交互的真机验收。
+
+0.1.0 / build1 的公开 tag peng-motionwallpaper-build-1、commit 9986a3449d09c0ac2a777a786c2886a2ca6ab806，与 0.1.1 / build2 的公开 tag peng-motionwallpaper-build-2、commit 19b4193d2191346fc389a87b447323c178e629fa 及两代既有资产永久不变，不移动、不覆盖、不补写。本候选只使用新 tag peng-motionwallpaper-build-3；此处说明是未来发布模板，不表示该 tag/release/资产已创建。
 
 普通 rootless 与官方原生 RootHide 必须由独立干净源码分别编译，全部自有 Mach-O 必须实际包含 arm64 + 新 ABI arm64e，最低部署 iOS15.0，SDK16.5。RootHide 不是更改架构字段或转换 rootless 的产物。
 
@@ -50,7 +52,7 @@ def publish(directory,tag,commit,repository,manifest):
     created=api(f'repos/{repository}/releases','--method','POST',
                 '-f',f'tag_name={tag}','-f',f'target_commitish={commit}',
                 '-F','draft=true','-F','prerelease=true','-f','make_latest=false',
-                '-f',f'name=鹏的动态壁纸 0.1.1 / build2 · 双原生修复候选版',
+                '-f',f'name=鹏的动态壁纸 0.1.2 / build3 · 双原生修复候选版',
                 '-f',f'body={NOTES}')
     rid=created.get('id')
     require(type(rid) is int and rid>0,'create response must return a release ID')

@@ -6,6 +6,8 @@ import pathlib
 import plistlib
 import re
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -106,11 +108,37 @@ class PrefsContractTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('original_icon', ROOT/'generate_icon.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for name,size in [('icon.png',29),('icon@2x.png',58),('icon@3x.png',87),('PengMotionWallpaper-icon.png',512)]:
+        for name,size in [('icon.png',29),('icon@2x.png',58),('icon@3x.png',87)]:
             data = (ROOT/'Resources'/name).read_bytes()
             self.assertEqual(struct.unpack('>II',data[16:24]),(size,size))
             self.assertEqual(data,module.icon_png(size))
             print(name,hashlib.sha256(data).hexdigest())
+
+    def test_clean_build_icons_and_external_store_icon(self):
+        # Match CI: only 29/58/87px belong to the bundle; the 512px
+        # release asset is built at an explicitly separate output path.
+        spec = importlib.util.spec_from_file_location('clean_original_icon', ROOT/'generate_icon.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp)/'source'
+            prefs = source/'prefs'
+            prefs.mkdir(parents=True)
+            (prefs/'generate_icon.py').write_bytes((ROOT/'generate_icon.py').read_bytes())
+            store = pathlib.Path(tmp)/'release'/'PengMotionWallpaper-icon.png'
+            self.assertFalse((prefs/'Resources').exists())
+            subprocess.run([sys.executable, str(ROOT.parent/'build-support/prepare_icons.py'),
+                            '--source',str(source),'--store-icon',str(store)],
+                           check=True,capture_output=True)
+            expected = [('icon.png',29),('icon@2x.png',58),('icon@3x.png',87)]
+            self.assertEqual({p.name for p in (prefs/'Resources').iterdir()},
+                             {name for name,_ in expected})
+            for path,size in [(prefs/'Resources'/name,size) for name,size in expected]+[(store,512)]:
+                data = path.read_bytes()
+                self.assertEqual(struct.unpack('>II',data[16:24]),(size,size))
+                self.assertEqual(data,module.icon_png(size))
+                print(path.name,hashlib.sha256(data).hexdigest())
+            self.assertFalse((prefs/'Resources'/'PengMotionWallpaper-icon.png').exists())
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

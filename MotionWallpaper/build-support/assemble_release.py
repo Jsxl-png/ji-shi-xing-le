@@ -24,7 +24,7 @@ import zlib
 
 ARCHITECTURES = {'rootless': 'iphoneos-arm64', 'roothide': 'iphoneos-arm64e'}
 PACKAGE = 'com.penggg.motionwallpaper'
-VERSION = '0.1.1'
+VERSION = '0.1.2'
 ICON = 'PengMotionWallpaper-icon.png'
 MANIFEST = 'SHA256SUMS'
 SAFE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+~\-]*')

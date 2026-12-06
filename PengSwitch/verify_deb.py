@@ -135,7 +135,9 @@ def fatcheck(data, name, scheme='rootless'):
             assert not any('/var/jb' in x for x in all_dependencies + rpaths), 'RootHide must not use hardcoded ordinary-rootless load paths/rpaths'
             assert all(x == '@loader_path/.jbroot/usr/lib/libroothide.dylib' for x in all_dependencies if x.endswith('/libroothide.dylib')), 'Native libroothide dependency required when present'
             assert not any(x.endswith('/libroot.dylib') for x in all_dependencies), 'RootHide must not substitute ordinary libroot'
-        markers = COMMON + (PREF_SELECTORS + PREF_DECORATION_MARKERS + ['PSPrefsController', 'PSPreviewSwitch', 'PSPreviewRenderer', 'PSViewController',
+        # Preferences owns this superclass: require its linker symbol, not a local
+        # ObjC class-name string. This is byte presence, not nlist import validation.
+        markers = COMMON + (PREF_SELECTORS + PREF_DECORATION_MARKERS + ['PSPrefsController', 'PSPreviewSwitch', 'PSPreviewRenderer', '_OBJC_CLASS_$_PSViewController',
                     'beginTrackingWithTouch:withEvent:', 'endTrackingWithTouch:withEvent:', 'cancelTrackingWithEvent:']
                     if name == 'PengSwitchPrefs' else ['PSRuntimeRenderer', 'nativeValueChanged:', 'scheduleRefresh'])
         for marker in markers:

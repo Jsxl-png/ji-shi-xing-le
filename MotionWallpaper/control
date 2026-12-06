@@ -1,6 +1,6 @@
 Package: com.penggg.motionwallpaper
 Name: 鹏的动态壁纸
-Version: 0.1.1
+Version: 0.1.2
 Architecture: iphoneos-arm64
 Description: 独立六场景视频壁纸；仅以 iOS 15.0–17.0 为源码兼容目标，需兼容越狱及注入环境，默认关闭。
 Maintainer: 鹏gg

@@ -11,6 +11,16 @@
 #import "PSVideoThemes.h"
 
 // Header-only API shared by the injected runtime and Preferences preview.
+// Only theme 09 changes its decoration geometry; never resize the native control.
+static inline BOOL PSUsesWideTrack(NSString *theme) {
+    return [theme isEqualToString:@"v_susanoonight"];
+}
+static inline BOOL PSKeepsCustomAppearance(NSString *theme) {
+    return PSUsesWideTrack(theme) || [theme isEqualToString:@"v_mintflow"];
+}
+static inline CGSize PSTrackSizeForTheme(NSString *theme) {
+    return CGSizeMake(PSUsesWideTrack(theme) ? 64 : 51,31);
+}
 
 static inline NSArray<NSString *> *PSThemeNames(void) {
     return [@[@"purple", @"blue", @"sharingan3", @"mangekyo3", @"mangekyo6", @"liquid27", @"susanoo", @"nightguy"] arrayByAddingObjectsFromArray:PSVideoThemeNames()];
@@ -30,6 +40,7 @@ static inline NSString *PSTrackMotionKind(NSString *theme) {
     if ([theme isEqualToString:@"v_coral"]) return @"video.coral";
     if ([theme isEqualToString:@"v_nebula"]) return @"video.nebula";
     if ([theme isEqualToString:@"v_icecrystal"]) return @"video.ice";
+    if ([theme isEqualToString:@"v_mintflow"]) return @"video.flow";
     return nil;
 }
 static inline NSDictionary<NSString *, NSString *> *PSThemeDisplayNames(void) {

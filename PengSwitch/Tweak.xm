@@ -87,13 +87,22 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
         CALayer *root=decoration.renderer.root;
         BOOL attaching=root.superlayer!=control.layer;
         if (attaching) [control.layer addSublayer:root];
-        // While dragging, leave the original interactive visual visible. Do not
-        // consume the pending state change: release/event/layout will animate it.
+        // Themes 09/17 retain their opaque decoration during native tracking;
+        // actual isOn stays authoritative. No speculative drag position/events.
         BOOL tracking=control.isTracking;
-        root.hidden=tracking || control.hidden || control.alpha<=0;
+        BOOL keepCustom=PSKeepsCustomAppearance(PSSelectedTheme(PSPrefs));
+        root.hidden=(tracking && !keepCustom) || control.hidden || control.alpha<=0;
         BOOL appActive=!PSInactive &&
             UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
-        if (tracking) {
+        if (tracking && !keepCustom) {
+            // Leaving a custom theme mid-gesture must clear its opaque cover,
+            // 64pt geometry and mirrored state layers even while hidden. Pure
+            // legacy-to-legacy tracking still takes the unchanged fallback.
+            if (root.backgroundColor!=NULL) {
+                BOOL rtl=control.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft;
+                [decoration.renderer applyPreferences:PSPrefs on:control.isOn bounds:bounds
+                                                  rtl:rtl enabled:control.enabled active:NO animated:NO];
+            }
             // Keep the pre-gesture state for the eventual animated ValueChanged.
             // A background/reduce-motion notification must still stop all motion.
             if (!appActive || UIAccessibilityIsReduceMotionEnabled()) [decoration.renderer stop];
@@ -169,6 +178,17 @@ static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
     objc_setAssociatedObject(control,&PSNativeMutationKey,depth ? @(depth) : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static BOOL PSKeepsCustomTracking(UISwitch *control) {
+    return NSThread.isMainThread && !PSIsPreview(control) &&
+        PSBool(PSPrefs,@"enabled",NO) && PSKeepsCustomAppearance(PSSelectedTheme(PSPrefs));
+}
+static void PSRefreshAfterCustomTracking(UISwitch *control) {
+    PSDecoration *decoration=objc_getAssociatedObject(control,&PSDecorationKey);
+    // Same coalesced reader as ValueChanged, after native handlers and vetoes.
+    // It never sends an event, modifies isOn, or enlarges the native hit area.
+    [decoration scheduleRefresh];
+}
+
 %group PSAppSwitch
 %hook UISwitch
 - (void)layoutSubviews { %orig; PSUpdate(self,YES); }
@@ -182,6 +202,32 @@ static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
     NSUInteger depth=PSBeginNativeMutation(self);
     @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
     if (!depth) PSUpdate(self,NO);
+}
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL keepCustom=PSKeepsCustomTracking(self), result=NO;
+    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
+    @try { result=%orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
+    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
+    return result;
+}
+- (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL keepCustom=PSKeepsCustomTracking(self), result=NO;
+    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
+    @try { result=%orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
+    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
+    return result;
+}
+- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL keepCustom=PSKeepsCustomTracking(self);
+    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
+    @try { %orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
+    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
+}
+- (void)cancelTrackingWithEvent:(UIEvent *)event {
+    BOOL keepCustom=PSKeepsCustomTracking(self);
+    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
+    @try { %orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
+    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
 }
 - (void)setEnabled:(BOOL)enabled { %orig; PSUpdate(self,NO); }
 %end

@@ -73,6 +73,28 @@ static NSString *PSThemeDisplayName(NSString *theme) {
     // Use the single canonical catalogue for both legacy and video-style entries.
     return PSThemeDisplayNames()[theme] ?: theme;
 }
+// Catalogue geometry only; live preview always delegates artwork/custom priority
+// to the shared renderer. Track and round thumb use one uniform scale.
+static CGPoint PSPrefsThumbCenter(NSString *theme, BOOL on, BOOL rtl) {
+    CGSize size = PSTrackSizeForTheme(theme);
+    return CGPointMake((on != rtl) ? size.width - size.height / 2.0 : size.height / 2.0, size.height / 2.0);
+}
+static UIImage *PSWideThemeThumbnail(NSString *theme, BOOL on, BOOL rtl) {
+    CGSize canvas = CGSizeMake(41, 25), track = PSTrackSizeForTheme(theme);
+    CGFloat scale = MIN(canvas.width / track.width, canvas.height / track.height);
+    CGRect trackRect = CGRectMake((canvas.width - track.width * scale) / 2.0, (canvas.height - track.height * scale) / 2.0, track.width * scale, track.height * scale);
+    CGPoint center = PSPrefsThumbCenter(theme, on, rtl);
+    CGFloat side = 27.0 * scale;
+    CGRect thumbRect = CGRectMake(CGRectGetMinX(trackRect) + center.x * scale - side / 2.0, CGRectGetMinY(trackRect) + center.y * scale - side / 2.0, side, side);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat]; format.scale = 2; format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        (void)context;
+        [PSThemeImage(theme, on, NO) drawInRect:trackRect];
+        [PSThemeImage(theme, on, YES) drawInRect:thumbRect];
+    }];
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
 static BOOL PSRegularFile(NSString *path) {
     struct stat st; return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode);
 }
@@ -288,17 +310,20 @@ static UIImage *PSThumbnail(NSString *path) {
         BOOL animate = strongSelf.previewAnimatePending;
         strongSelf.previewUpdateQueued = NO; strongSelf.previewAnimatePending = NO;
         BOOL active = [strongSelf previewIsActive];
-        strongSelf.previewRenderer.root.hidden = strongSelf.isTracking || strongSelf.hidden || strongSelf.alpha <= 0;
+        NSDictionary *snapshot = strongSelf.previewPreferences ?: @{};
+        BOOL keepsCustom = PSKeepsCustomAppearance(PSSelectedTheme(snapshot));
+        strongSelf.previewRenderer.root.hidden = (!keepsCustom && strongSelf.isTracking) || strongSelf.hidden || strongSelf.alpha <= 0;
         if (!active) [strongSelf.previewRenderer stop];
-        // While dragging, native UISwitch visuals follow the finger. Preserve the
-        // renderer's pre-gesture state until release so ValueChanged can animate.
-        if (strongSelf.isTracking && active) {
+        // Preserve the native drag fallback for the other fifteen themes. Both
+        // custom-covered themes follow only UIKit's actual isOn value.
+        if (!keepsCustom && strongSelf.isTracking && active) {
             if (UIAccessibilityIsReduceMotionEnabled()) [strongSelf.previewRenderer stop];
             return;
         }
         BOOL rtl = strongSelf.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-        [strongSelf.previewRenderer applyPreferences:strongSelf.previewPreferences ?: @{} on:strongSelf.isOn bounds:strongSelf.bounds rtl:rtl enabled:strongSelf.enabled active:active animated:animate && active];
-        if (strongSelf.previewStateDidChange) strongSelf.previewStateDidChange(strongSelf.isOn);
+        BOOL on = strongSelf.isOn;
+        [strongSelf.previewRenderer applyPreferences:snapshot on:on bounds:strongSelf.bounds rtl:rtl enabled:strongSelf.enabled active:active animated:animate && active];
+        if (strongSelf.previewStateDidChange) strongSelf.previewStateDidChange(on);
     });
 }
 - (void)setOn:(BOOL)on { [super setOn:on]; [self queuePreviewRefreshAnimated:NO]; }
@@ -306,7 +331,15 @@ static UIImage *PSThumbnail(NSString *path) {
 - (void)setEnabled:(BOOL)enabled { [super setEnabled:enabled]; [self queuePreviewRefreshAnimated:NO]; }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL tracking = [super beginTrackingWithTouch:touch withEvent:event];
-    if (tracking) self.previewRenderer.root.hidden = YES;
+    if (tracking) {
+        if (PSKeepsCustomAppearance(PSSelectedTheme(self.previewPreferences ?: @{}))) [self queuePreviewRefreshAnimated:YES];
+        else self.previewRenderer.root.hidden = YES;
+    }
+    return tracking;
+}
+- (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL tracking = [super continueTrackingWithTouch:touch withEvent:event];
+    if (PSKeepsCustomAppearance(PSSelectedTheme(self.previewPreferences ?: @{}))) [self queuePreviewRefreshAnimated:YES];
     return tracking;
 }
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
@@ -344,6 +377,10 @@ static UIImage *PSThumbnail(NSString *path) {
 @property(nonatomic,strong) UIButton *themeSelectorButton;
 @property(nonatomic,strong) UIImageView *themeTrackView;
 @property(nonatomic,strong) UIImageView *themeThumbView;
+@property(nonatomic,strong) NSLayoutConstraint *themeTrackWidthConstraint;
+@property(nonatomic,strong) NSLayoutConstraint *themeThumbTrailingConstraint;
+@property(nonatomic,strong) NSLayoutConstraint *themeWideThumbCenterXConstraint;
+@property(nonatomic,strong) UILabel *wideTrackHintLabel;
 @property(nonatomic,strong) UILabel *themeNameLabel;
 @property(nonatomic,strong) UILabel *themeIndexLabel;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UISwitch *> *toggles;
@@ -351,10 +388,13 @@ static UIImage *PSThumbnail(NSString *path) {
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UISlider *> *thumbScaleSliders;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UILabel *> *thumbScaleLabels;
 @property(nonatomic,strong) PSPreviewSwitch *previewSwitch;
+@property(nonatomic,strong) NSLayoutConstraint *previewCenterXConstraint;
+@property(nonatomic,strong) NSLayoutConstraint *previewStageMinimumWidthConstraint;
 @property(nonatomic,strong) UILabel *previewStateLabel;
 @property(nonatomic,copy) NSString *pickerKey;
 @property(nonatomic,strong) dispatch_queue_t importQueue;
 - (void)addNavigationHero;
+- (void)updatePreviewLayout;
 - (UIStackView *)cardToParent:(UIStackView *)parent;
 - (UIImage *)themeMenuThumbnail:(NSString *)theme;
 - (UIMenu *)themeSelectionMenu;
@@ -403,16 +443,22 @@ static UIImage *PSThumbnail(NSString *path) {
     UIStackView *livePreview = [self cardToParent:previewThemeRow]; livePreview.layoutMargins = UIEdgeInsetsMake(14, 12, 14, 12); livePreview.spacing = 10;
     [livePreview addArrangedSubview:[self label:@"开关预览" size:19 color:UIColor.whiteColor]];
     [livePreview addArrangedSubview:[self label:@"轻点 / 滑动 · 独立体验" size:11 color:UIColor.lightGrayColor]];
-    UIView *previewStage = [UIView new]; [previewStage.heightAnchor constraintEqualToConstant:84].active = YES;
+    // This non-clipping stage is the visual wrapper, not a second touch control.
+    UIView *previewStage = [UIView new]; previewStage.clipsToBounds = NO; [previewStage.heightAnchor constraintEqualToConstant:84].active = YES;
+    // At 1.12x, both endpoints of a 180% thumb fit inside 92 x 55 pt.
+    // Enable this width reservation only for theme 9; a 320 pt page provides 112 pt.
+    self.previewStageMinimumWidthConstraint = [previewStage.widthAnchor constraintGreaterThanOrEqualToConstant:92];
     self.previewSwitch = [[PSPreviewSwitch alloc] initWithFrame:CGRectMake(0, 0, 51, 31)];
     self.previewSwitch.translatesAutoresizingMaskIntoConstraints = NO;
-    // Keep native 51 x 31 geometry; scale the entire control and its hit region.
+    // Retain the other fifteen previews' 1.6x baseline. Theme 9 uses 1.12x below;
+    // its extra visual track does not extend the underlying UISwitch hit region.
     self.previewSwitch.transform = CGAffineTransformMakeScale(1.6, 1.6);
     [self.previewSwitch setOn:YES animated:NO];
     [previewStage addSubview:self.previewSwitch];
+    self.previewCenterXConstraint = [self.previewSwitch.centerXAnchor constraintEqualToAnchor:previewStage.centerXAnchor];
     [NSLayoutConstraint activateConstraints:@[
         [self.previewSwitch.widthAnchor constraintEqualToConstant:51], [self.previewSwitch.heightAnchor constraintEqualToConstant:31],
-        [self.previewSwitch.centerXAnchor constraintEqualToAnchor:previewStage.centerXAnchor], [self.previewSwitch.centerYAnchor constraintEqualToAnchor:previewStage.centerYAnchor]
+        self.previewCenterXConstraint, [self.previewSwitch.centerYAnchor constraintEqualToAnchor:previewStage.centerYAnchor]
     ]];
     [livePreview addArrangedSubview:previewStage];
     self.previewStateLabel = [self label:@"预览状态：开启 ON" size:15 color:PSPurple()]; self.previewStateLabel.textAlignment = NSTextAlignmentCenter;
@@ -436,10 +482,13 @@ static UIImage *PSThumbnail(NSString *path) {
     self.themeTrackView = [UIImageView new]; self.themeTrackView.contentMode = UIViewContentModeScaleToFill; self.themeTrackView.translatesAutoresizingMaskIntoConstraints = NO; self.themeTrackView.isAccessibilityElement = NO;
     self.themeThumbView = [UIImageView new]; self.themeThumbView.contentMode = UIViewContentModeScaleAspectFit; self.themeThumbView.translatesAutoresizingMaskIntoConstraints = NO; self.themeThumbView.isAccessibilityElement = NO;
     [themeArtwork addSubview:self.themeTrackView]; [themeArtwork addSubview:self.themeThumbView];
+    self.themeTrackWidthConstraint = [self.themeTrackView.widthAnchor constraintEqualToConstant:76.5];
+    self.themeThumbTrailingConstraint = [self.themeThumbView.trailingAnchor constraintEqualToAnchor:self.themeTrackView.trailingAnchor constant:-3];
+    self.themeWideThumbCenterXConstraint = [self.themeThumbView.centerXAnchor constraintEqualToAnchor:self.themeTrackView.centerXAnchor];
     [NSLayoutConstraint activateConstraints:@[
         [self.themeTrackView.centerXAnchor constraintEqualToAnchor:themeArtwork.centerXAnchor], [self.themeTrackView.centerYAnchor constraintEqualToAnchor:themeArtwork.centerYAnchor],
-        [self.themeTrackView.widthAnchor constraintEqualToConstant:76.5], [self.themeTrackView.heightAnchor constraintEqualToConstant:46.5],
-        [self.themeThumbView.trailingAnchor constraintEqualToAnchor:self.themeTrackView.trailingAnchor constant:-3], [self.themeThumbView.centerYAnchor constraintEqualToAnchor:self.themeTrackView.centerYAnchor],
+        self.themeTrackWidthConstraint, [self.themeTrackView.heightAnchor constraintEqualToConstant:46.5],
+        self.themeThumbTrailingConstraint, [self.themeThumbView.centerYAnchor constraintEqualToAnchor:self.themeTrackView.centerYAnchor],
         [self.themeThumbView.widthAnchor constraintEqualToConstant:40.5], [self.themeThumbView.heightAnchor constraintEqualToConstant:40.5]
     ]];
     self.themeNameLabel = [self label:@"" size:14 color:UIColor.whiteColor]; self.themeNameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; self.themeNameLabel.adjustsFontForContentSizeCategory = YES; self.themeNameLabel.lineBreakMode = NSLineBreakByWordWrapping; self.themeNameLabel.textAlignment = NSTextAlignmentCenter; self.themeNameLabel.accessibilityIdentifier = @"PengSwitchCurrentThemeName"; self.themeNameLabel.isAccessibilityElement = NO; [self.themeNameLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
@@ -452,6 +501,8 @@ static UIImage *PSThumbnail(NSString *path) {
     [themes addArrangedSubview:self.themeSelectorButton];
     [themes addArrangedSubview:[self label:[NSString stringWithFormat:@"%lu 款原创 · 点选 ▾", (unsigned long)PSThemeNames().count] size:11 color:PSPurple()]];
     [self.stack addArrangedSubview:[self label:@"主题与素材实时应用于左侧预览；选择主题不清除自定义素材。缩略图仅显示首帧；系统开启“减弱动态效果”时，预览也会减少动画。" size:11 color:UIColor.lightGrayColor]];
+    self.wideTrackHintLabel = [self label:@"第 9 款仅加长视觉，延伸部分不增加点击区域，可能被宿主裁剪。" size:11 color:UIColor.lightGrayColor];
+    self.wideTrackHintLabel.hidden = YES; [self.stack addArrangedSubview:self.wideTrackHintLabel];
     UIStackView *motion = [self card]; [motion addArrangedSubview:[self label:@"动态细节" size:19 color:UIColor.whiteColor]];
     [self addToggle:@"continuous" title:@"持续动态" subtitle:@"开启后持续播放动态效果" to:motion];
     [self addToggle:@"rotate" title:@"拇指旋转" subtitle:@"让圆形拇指随光影转动" to:motion];
@@ -531,6 +582,7 @@ static UIImage *PSThumbnail(NSString *path) {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:title forState:UIControlStateNormal]; button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]; button.tintColor = PSPurple(); button.backgroundColor = [PSPurple() colorWithAlphaComponent:.10]; button.layer.cornerRadius = 10; [button.heightAnchor constraintGreaterThanOrEqualToConstant:40].active = YES; [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; return button;
 }
 - (UIImage *)themeMenuThumbnail:(NSString *)theme {
+    if (PSUsesWideTrack(theme)) return PSWideThemeThumbnail(theme, YES, self.view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft);
     // Bounded original-color artwork, composed at menu-thumbnail size.
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat]; format.scale = 2; format.opaque = NO;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(41, 25) format:format];
@@ -602,6 +654,40 @@ static UIImage *PSThumbnail(NSString *path) {
 }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.navigationController.navigationBar.tintColor = PSPurple(); if (self.stack) { self.prefs = PSReadPrefs(); [self refresh]; } }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; self.previewSwitch.previewVisible = YES; }
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self updatePreviewLayout];
+}
+- (void)updatePreviewLayout {
+    if (!self.previewSwitch) return;
+    NSString *theme = PSSelectedTheme(self.previewSwitch.previewPreferences ?: self.prefs ?: @{});
+    BOOL wide = PSUsesWideTrack(theme);
+    BOOL rtl = self.previewSwitch.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat scale = wide ? 1.12 : 1.6;
+    CGAffineTransform transform = CGAffineTransformMakeScale(scale, scale);
+    if (!CGAffineTransformEqualToTransform(self.previewSwitch.transform, transform)) self.previewSwitch.transform = transform;
+    // Renderer aligns to native trailing: -13 pt in LTR, +13 pt in RTL.
+    // Offset the native center by +7.28 / -7.28 pt to center the long visual
+    // in its wrapper. The 51 x 31 constraints and UIKit touch handling stay native.
+    CGSize track = PSTrackSizeForTheme(theme);
+    CGFloat offset = wide ? (track.width - 51.0) * scale / 2.0 * (rtl ? -1 : 1) : 0;
+    if (self.previewCenterXConstraint.constant != offset) self.previewCenterXConstraint.constant = offset;
+    if (self.previewStageMinimumWidthConstraint.active != wide) self.previewStageMinimumWidthConstraint.active = wide;
+    CGFloat trackWidth = track.width * 1.5;
+    if (self.themeTrackWidthConstraint.constant != trackWidth) self.themeTrackWidthConstraint.constant = trackWidth;
+    // Keep the original trailing constraint for the other fifteen catalogue cards.
+    // Theme 9 uses the same explicit two-end centers as its menu thumbnail.
+    if (wide) {
+        if (self.themeThumbTrailingConstraint.active) self.themeThumbTrailingConstraint.active = NO;
+        CGFloat thumbOffset = (PSPrefsThumbCenter(theme, YES, rtl).x - track.width / 2.0) * 1.5;
+        if (self.themeWideThumbCenterXConstraint.constant != thumbOffset) self.themeWideThumbCenterXConstraint.constant = thumbOffset;
+        if (!self.themeWideThumbCenterXConstraint.active) self.themeWideThumbCenterXConstraint.active = YES;
+    } else {
+        if (self.themeWideThumbCenterXConstraint.active) self.themeWideThumbCenterXConstraint.active = NO;
+        if (!self.themeThumbTrailingConstraint.active) self.themeThumbTrailingConstraint.active = YES;
+    }
+    if (self.wideTrackHintLabel.hidden != !wide) self.wideTrackHintLabel.hidden = !wide;
+}
 - (void)refreshPreview {
     // Scrubbing stays in this shared snapshot; only committed values reach disk.
     NSMutableDictionary *preview = [self.prefs mutableCopy];
@@ -612,6 +698,7 @@ static UIImage *PSThumbnail(NSString *path) {
         preview[key] = @(PSThumbScaleForState(@{key:@(slider.value / 100.0)}, [key isEqualToString:@"thumbScaleOn"]));
     }
     self.previewSwitch.previewPreferences = preview;
+    [self updatePreviewLayout];
     // Never assign previewSwitch.on here: theme/import refreshes retain its state.
 }
 - (void)refresh {

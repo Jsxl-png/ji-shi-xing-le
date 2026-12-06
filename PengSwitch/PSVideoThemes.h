@@ -35,7 +35,7 @@ static inline NSArray<UIColor *> *PSVideoThemePalette(NSString *theme, BOOL on) 
     else if ([theme isEqualToString:@"v_sunset"]) { a=on?0xFF9CA9:0x421C50; b=on?0xFFD389:0x9A4C68; }
     else if ([theme isEqualToString:@"v_coral"]) { a=on?0x58B9C1:0x0C3B50; b=on?0xC0F6D9:0x246A78; }
     else if ([theme isEqualToString:@"v_nebula"]) { a=on?0xB88BE5:0x191A49; b=on?0xF8CADF:0x594183; }
-    else if ([theme isEqualToString:@"v_mintflow"]) { a=on?0xAFCBB2:0x878789; b=on?0xA9C7AD:0x818183; }
+    else if ([theme isEqualToString:@"v_mintflow"]) { a=b=on?0xA8C3AB:0x777377; }
     else { a=on?0x39B5D3:0x274E68; b=on?0xC0F8FF:0x729EB6; }
     return @[PSVideoColor(a,1), PSVideoColor(b,1)];
 }
@@ -379,8 +379,9 @@ static inline UIImage *PSVideoWideArmorBaseImage(BOOL on) {
 }
 
 // Theme 17 flow-art contract: 51 x 31 track, 27 x 27 thumb image.
-// Paths run FROM the thumb side OUTWARD, so strokeEnd grows the trailing end.
 // Index 0/1/2 = top/middle/bottom; ON left, OFF mirrored across x=25.5.
+// Settled paths anchor beside the halo; runtime slides the WHOLE lines inward
+// from the capsule edge, top then middle then bottom, with a small overshoot.
 // Shared static/runtime style: round caps, width 2.6, white alpha .34/.64/.96.
 static inline UIBezierPath *PSVideoFlowLinePath(NSUInteger index, BOOL on) {
     UIBezierPath *p=[UIBezierPath bezierPath];
@@ -408,10 +409,10 @@ static inline void PSVideoFlowTrack(CGContextRef c, BOOL on) {
     }
 }
 static inline void PSVideoFlowThumb(CGContextRef c, BOOL on) {
-    // Rotationally symmetric 25-point pale ring around a 17-point white core.
-    // One-point image margin keeps the complete circle in the 27-point canvas.
-    PSVideoOval(CGRectMake(1,1,25,25),PSVideoColor(on?0xD5E5CD:0xC2C4C3,on?.82:.70),nil,0);
-    PSVideoOval(CGRectMake(5,5,17,17),PSVideoColor(0xFFFFFF,1),nil,0);
+    // Matte 25-point pale halo and a smaller 16-point white core, measured
+    // against the reference's 31-point track. No glass, shadow or shimmer.
+    PSVideoOval(CGRectMake(1,1,25,25),PSVideoColor(on?0xC3D8C8:0xA5A1A5,1),nil,0);
+    PSVideoOval(CGRectMake(5.5,5.5,16,16),PSVideoColor(0xFFFFFF,1),nil,0);
 }
 static inline UIImage *PSVideoFlowImage(BOOL on, BOOL thumb, BOOL neutral) {
     CGSize size=thumb?CGSizeMake(27,27):CGSizeMake(51,31);

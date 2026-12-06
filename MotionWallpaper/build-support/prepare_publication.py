@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Offline final publication allowlist/hash gate. Never publishes or runs DEB code."""
+import argparse, hashlib, json, pathlib, re
+
+REPOSITORY='Jsxl-png/ji-shi-xing-le'
+TAG_RE=r'peng-motionwallpaper-build-[1-9][0-9]*'
+ASSETS=('com.penggg.motionwallpaper_0.1.0_iphoneos-arm64.deb',
+        'com.penggg.motionwallpaper_0.1.0_iphoneos-arm64e.deb',
+        'PengMotionWallpaper-icon.png','SHA256SUMS')
+
+def require(ok,message):
+    if not ok: raise ValueError(message)
+
+def prepare(directory,tag,commit):
+    require(re.fullmatch(TAG_RE,tag) is not None,'unexpected MotionWallpaper release tag')
+    require(re.fullmatch(r'[0-9a-f]{40}',commit) is not None,'exact Git commit SHA required')
+    root=pathlib.Path(directory)
+    require(root.is_dir() and not root.is_symlink(),'regular release directory required')
+    files=list(root.iterdir())
+    require({p.name for p in files}==set(ASSETS) and all(p.is_file() and not p.is_symlink() for p in files),'exactly two native DEBs + original PNG + SHA256SUMS required')
+    hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+    lines=(root/'SHA256SUMS').read_text(encoding='ascii').splitlines(); sums={}
+    for line in lines:
+        m=re.fullmatch(r'([0-9a-f]{64})  ([A-Za-z0-9._+~-]+)',line)
+        require(m is not None and m[2] not in sums,'invalid/duplicate publication checksum line')
+        sums[m[2]]=m[1]
+    require(set(sums)==set(ASSETS)-{'SHA256SUMS'},'manifest must cover exactly two DEBs and original PNG')
+    require(all(hashes[n]==h for n,h in sums.items()),'publication checksum mismatch')
+    return {'repository':REPOSITORY,'tag':tag,'commit':commit,'assets':{name:{'sha256':hashes[name],'bytes':(root/name).stat().st_size} for name in ASSETS}}
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--directory',required=True); p.add_argument('--tag',required=True); p.add_argument('--commit',required=True); p.add_argument('--output',required=True); a=p.parse_args()
+    result=prepare(a.directory,a.tag,a.commit); pathlib.Path(a.output).write_text(json.dumps(result,indent=2)+'\n'); print(json.dumps({'publication_allowlist':'PASS','tag':a.tag,'commit':a.commit,'asset_count':4}))
+if __name__=='__main__': main()

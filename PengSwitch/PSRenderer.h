@@ -106,15 +106,16 @@ static inline UIBezierPath *PSVStarPath(CGFloat x, CGFloat y, CGFloat radius) {
 static inline UIBezierPath *PSVWideArmorFlowPath(BOOL lifted) {
     if (!lifted) return PSVideoWideArmorEnergyPath(NO);
     UIBezierPath *p=[UIBezierPath bezierPath];
-    // Same M/C topology as the three original rose ribbons; only bends change.
-    [p moveToPoint:CGPointMake(27.5,14)];
-    [p addCurveToPoint:CGPointMake(46,12.3) controlPoint1:CGPointMake(34,15.2) controlPoint2:CGPointMake(39.2,11)];
-    [p addCurveToPoint:CGPointMake(65.5,10.7) controlPoint1:CGPointMake(55,9.5) controlPoint2:CGPointMake(57.7,17.3)];
-    [p moveToPoint:CGPointMake(28.8,16.8)];
-    [p addCurveToPoint:CGPointMake(46.6,15.3) controlPoint1:CGPointMake(35.1,18.4) controlPoint2:CGPointMake(39.8,13.9)];
-    [p addCurveToPoint:CGPointMake(65.5,13.7) controlPoint1:CGPointMake(55.4,13) controlPoint2:CGPointMake(59,20.6)];
-    [p moveToPoint:CGPointMake(21.6,22.6)];
-    [p addCurveToPoint:CGPointMake(41.7,25.4) controlPoint1:CGPointMake(28.9,27) controlPoint2:CGPointMake(34,30.6)];
+    // Same M/C topology as the three original rose ribbons. The broad bends
+    // travel several points, including OFF, instead of sub-point breathing.
+    [p moveToPoint:CGPointMake(27.5,11.8)];
+    [p addCurveToPoint:CGPointMake(46,16.3) controlPoint1:CGPointMake(34,6.5) controlPoint2:CGPointMake(39.2,22.6)];
+    [p addCurveToPoint:CGPointMake(65.5,7.9) controlPoint1:CGPointMake(55,18.5) controlPoint2:CGPointMake(57.7,5.3)];
+    [p moveToPoint:CGPointMake(28.8,14.6)];
+    [p addCurveToPoint:CGPointMake(46.6,19.3) controlPoint1:CGPointMake(35.1,9.3) controlPoint2:CGPointMake(39.8,25.5)];
+    [p addCurveToPoint:CGPointMake(65.5,10.9) controlPoint1:CGPointMake(55.4,21.4) controlPoint2:CGPointMake(59,8.6)];
+    [p moveToPoint:CGPointMake(21.6,24.4)];
+    [p addCurveToPoint:CGPointMake(41.7,21.8) controlPoint1:CGPointMake(28.9,18.2) controlPoint2:CGPointMake(34,19.3)];
     return p;
 }
 static inline void PSBuildWideArmorScene(CALayer *fx, BOOL on) {
@@ -329,15 +330,25 @@ static inline void PSAnimateVideoTrackEffects(CALayer *fx, NSString *kind, CGFlo
         NSUInteger i=[[role componentsSeparatedByString:@"."].lastObject integerValue];
         CGFloat phase=(ordinal++%8)/8.0; CAAnimation *a=nil; NSString *key=nil;
         if ([role hasPrefix:@"v.flow."]) {
-            // Two keys per line (six total), staggered length and visibility.
-            // A fixed endpoint topology and bounded strokeEnd never escape 51pt.
-            phase=i*.17;
-            CAKeyframeAnimation *length=PSVFrames(@"strokeEnd",@[@.28,@1,@1,@.45,@.28]);
-            length.keyTimes=@[@0,@.32,@.56,@.85,@1];
-            PSVLoop(shape,length,@"ps.track.video.flow.length",speed,phase);
-            CAKeyframeAnimation *fade=PSVFrames(@"opacity",@[@.25,@1,@1,@.18,@.25]);
-            fade.keyTimes=@[@0,@.24,@.60,@.88,@1];
-            PSVLoop(shape,fade,@"ps.track.video.flow.fade",speed,phase);
+            // Two bounded keys per line, six total. Reference lines enter from
+            // the OUTER edge toward the halo (not strokeEnd growing outward).
+            // The three entries are delayed top -> middle -> bottom; a brief
+            // overshoot settles into the shared static path, then a matte fade
+            // clears them in the same order before the next continuous cycle.
+            BOOL on=CGRectGetMidX(CGPathGetBoundingBox(shape.path))<25.5;
+            CGFloat delay=.08+i*.05, leave=.82+i*.025;
+            NSNumber *outside=@(on ? -32.0 : 32.0), *overshoot=@(on ? 2.2 : -2.2);
+            CAKeyframeAnimation *travel=PSVFrames(@"transform.translation.x",
+                @[outside,outside,overshoot,@0,@0,@0,outside,outside]);
+            travel.keyTimes=@[@0,@(delay),@(delay+.065),@(delay+.105),@(leave),@(leave+.05),@.96,@1];
+            CAMediaTimingFunction *ease=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            travel.timingFunctions=@[ease,ease,ease,ease,ease,ease,ease];
+            // Preserve the released stable key; its length/reveal effect is
+            // now whole-line travel, rather than changing the CAShape stroke.
+            PSVLoop(shape,travel,@"ps.track.video.flow.length",speed,0);
+            CAKeyframeAnimation *fade=PSVFrames(@"opacity",@[@0,@0,@1,@1,@0,@0]);
+            fade.keyTimes=@[@0,@(delay),@(delay+.015),@(leave),@(leave+.05),@1];
+            PSVLoop(shape,fade,@"ps.track.video.flow.fade",speed,0);
             continue;
         } else if ([role hasPrefix:@"v.wide."]) {
             if ([role hasPrefix:@"v.wide.band."]) {
@@ -346,13 +357,19 @@ static inline void PSAnimateVideoTrackEffects(CALayer *fx, NSString *kind, CGFlo
                 a=PSVFrames(@"path",@[(__bridge id)p.CGPath,(__bridge id)q.CGPath,(__bridge id)p.CGPath]);
                 key=@"ps.track.video.wide.band";
             } else if ([role isEqualToString:@"v.wide.filament"]) {
-                a=PSVBasic(@"lineDashPhase",@0,@(-20)); key=@"ps.track.video.wide.filament";
-                PSVLoop(shape,PSVFrames(@"transform.translation.y",@[@(-.8),@1.2,@(-.8)]),
+                a=PSVBasic(@"lineDashPhase",@0,@(-40)); key=@"ps.track.video.wide.filament";
+                PSVLoop(shape,PSVFrames(@"transform.translation.y",@[@(-3),@5,@(-3)]),
                         @"ps.track.video.wide.rain",speed,phase);
             } else {
-                // Face, eyes and ribs move together, rather than scanning away
-                // the foreground silhouette or leaving a static double image.
-                phase=0; a=PSVFrames(@"transform.translation.y",@[@0,@(-.55),@0,@.35,@0]);
+                // One rigid transform per foreground piece, all at phase zero:
+                // 3.6pt vertical / 2.2pt horizontal excursion in BOTH states.
+                // Face/detail/eyes/ribs stay registered, with no static double.
+                phase=0; a=PSVFrames(@"transform",@[
+                    [NSValue valueWithCATransform3D:CATransform3DIdentity],
+                    [NSValue valueWithCATransform3D:CATransform3DMakeTranslation(1.1,-1.8,0)],
+                    [NSValue valueWithCATransform3D:CATransform3DIdentity],
+                    [NSValue valueWithCATransform3D:CATransform3DMakeTranslation(-1.1,1.8,0)],
+                    [NSValue valueWithCATransform3D:CATransform3DIdentity]]);
                 key=@"ps.track.video.wide.armor";
             }
         } else if ([role hasPrefix:@"v.bird."]) {
@@ -666,7 +683,11 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
         [self setFramesForLayer:self.thumbs[i] image:self.thumbImages[i] run:run && visible];
     }
     if (!run) return;
-    if (![self.track animationForKey:@"ps.breathe"]) {
+    // Only theme 17 is matte in the reference. Keep the shared run/speed gates,
+    // but do not impose a global brightness pulse over its three line motions.
+    BOOL matteFlow=[PSSelectedTheme(self.preferences) isEqualToString:@"v_mintflow"];
+    if (matteFlow) [self.track removeAnimationForKey:@"ps.breathe"];
+    if (!matteFlow && ![self.track animationForKey:@"ps.breathe"]) {
         CABasicAnimation *pulse=[CABasicAnimation animationWithKeyPath:@"opacity"];
         pulse.fromValue=@1; pulse.toValue=@.72; pulse.duration=speed;
         pulse.autoreverses=YES; pulse.repeatCount=HUGE_VALF;

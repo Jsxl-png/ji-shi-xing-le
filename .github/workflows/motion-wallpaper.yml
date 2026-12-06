@@ -1,0 +1,250 @@
+name: Build Peng Motion Wallpaper Dual Native
+# 0.1.0 / build1: only ordinary rootless + native RootHide, iOS 15.0–17.0.
+# Both variants contain real arm64 + arm64e Mach-O; neither is a converted DEB.
+# Archive gate fix: accept the real dpkg '.' directory root, never files/links or duplicate aliases.
+
+'on':
+  push:
+    branches: [main]
+    paths:
+      - 'MotionWallpaper/**'
+      - '.github/workflows/motion-wallpaper.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the validated dual-native release (ONLY after final source/runtime review approval)'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: peng-motionwallpaper-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+
+env:
+  RELEASE_TAG: peng-motionwallpaper-build-${{ github.run_number }}
+  THEOS_COMMIT: 958fea4f779943505b15b93c88bb4db8d97b346d
+  SDK_COMMIT: 0222fd5413cf4b9af096f37b4621afa2688572f7
+  LIBSANDY_HEADER_COMMIT: 9c77311172485e92bf0c439391be5a9565c877e4
+
+jobs:
+  publication-tests:
+    name: Offline publication safety regressions (no network writes)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test exact assets, commit binding, draft integrity and fail-closed publication
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s MotionWallpaper/build-support -p test_publication.py -v
+          python3 -O -m unittest discover -s MotionWallpaper/build-support -p test_publication.py -v
+          python3 -m unittest discover -s MotionWallpaper/build-support -p test_workflow_gate.py -v
+          python3 -O -m unittest discover -s MotionWallpaper/build-support -p test_workflow_gate.py -v
+
+  build:
+    name: Native ${{ matrix.scheme }}
+    needs: publication-tests
+    runs-on: macos-15-intel
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [rootless, roothide]
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_PACKAGE_SCHEME: ${{ matrix.scheme }}
+    steps:
+      # Every matrix job has its own clean checkout, Theos, staging and packages.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install build tools
+        run: brew install ldid xz dpkg make
+      - name: Install pinned native Theos and SDK 16.5 source
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/roothide/theos.git "$THEOS"
+          git -C "$THEOS" checkout --detach "$THEOS_COMMIT"
+          test "$(git -C "$THEOS" rev-parse HEAD)" = "$THEOS_COMMIT"
+          git -C "$THEOS" submodule sync --recursive
+          git -C "$THEOS" submodule update --init --recursive --jobs 4
+          # shellcheck disable=SC2016
+          git -C "$THEOS" submodule foreach --recursive 'test "$(git rev-parse HEAD)" = "$sha1"'
+          git -C "$THEOS" submodule status --recursive
+          SDK_SOURCE="$RUNNER_TEMP/theos-sdks"
+          git clone --no-checkout --filter=blob:none https://github.com/theos/sdks.git "$SDK_SOURCE"
+          git -C "$SDK_SOURCE" sparse-checkout init --cone
+          git -C "$SDK_SOURCE" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$SDK_SOURCE" checkout --detach "$SDK_COMMIT"
+          test "$(git -C "$SDK_SOURCE" rev-parse HEAD)" = "$SDK_COMMIT"
+          test -f "$SDK_SOURCE/iPhoneOS16.5.sdk/SDKSettings.plist"
+          mkdir -p "$THEOS/sdks"
+          cp -R "$SDK_SOURCE/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          # Host image/Homebrew/Xcode still evolve: pins do not imply bit reproducibility.
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --find clang
+          xcrun clang --version
+          xcrun --sdk iphoneos --show-sdk-version
+          gmake --version
+          dpkg-deb --version
+          shasum -a 256 "$THEOS/sdks/iPhoneOS16.5.sdk/SDKSettings.plist"
+          plutil -p "$THEOS/sdks/iPhoneOS16.5.sdk/SDKSettings.plist"
+      - name: Install pinned libSandy header and scheme-specific link-only interfaces
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/opa334/libSandy.git "$RUNNER_TEMP/libSandy"
+          git -C "$RUNNER_TEMP/libSandy" checkout --detach "$LIBSANDY_HEADER_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/libSandy" rev-parse HEAD)" = "$LIBSANDY_HEADER_COMMIT"
+          mkdir -p "$THEOS/lib/iphone/rootless" "$THEOS/lib/iphone/roothide" "$THEOS/include"
+          cp MotionWallpaper/build-support/libsandy.tbd "$THEOS/lib/iphone/rootless/libsandy.tbd"
+          cp MotionWallpaper/build-support/libsandy-roothide.tbd "$THEOS/lib/iphone/roothide/libsandy.tbd"
+          cp "$RUNNER_TEMP/libSandy/libSandy.h" "$THEOS/include/libSandy.h"
+          python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["THEOS"])/"include/libSandy.h"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="5b1bf6902e5df9d63fd62221f842206afab895b6362f29d5f1e929debc39bc04"'
+          # Never build/install external libSandy; its real matching-architecture
+          # runtime is a device package dependency, never bundled in this DEB.
+      - name: Prepare, compile and validate native package
+        working-directory: MotionWallpaper
+        run: |
+          set -euo pipefail
+          python3 build-support/prepare_variant.py . --scheme "$THEOS_PACKAGE_SCHEME"
+          python3 build-support/prepare_icons.py --store-icon "$RUNNER_TEMP/PengMotionWallpaper-icon.png"
+          python3 -m unittest -v test_verify.py
+          python3 verify_source.py --scheme "$THEOS_PACKAGE_SCHEME"
+          gmake clean THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5
+          gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"
+          shopt -s nullglob
+          debs=(packages/*.deb)
+          if (( ${#debs[@]} != 1 )); then echo 'Exactly one native DEB required' >&2; exit 1; fi
+          DEB="${debs[0]}"
+          case "$THEOS_PACKAGE_SCHEME" in
+            rootless) PROFILE=var/jb/Library/libSandy/PengMotionWallpaper_ReadOnly.plist ;;
+            roothide) PROFILE=Library/libSandy/PengMotionWallpaper_ReadOnly.plist ;;
+            *) echo 'Unsupported scheme' >&2; exit 1 ;;
+          esac
+          PKGROOT="$RUNNER_TEMP/MotionWallpaper-package-root-$THEOS_PACKAGE_SCHEME"
+          test ! -e "$PKGROOT"
+          dpkg-deb --contents "$DEB"
+          dpkg-deb --raw-extract "$DEB" "$PKGROOT"
+          python3 build-support/prepare_store_icon.py "$PKGROOT/DEBIAN/control" --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
+          chmod 0644 "$PKGROOT/$PROFILE"
+          # Normalize archive ownership and metadata only; NEVER convert or rename a rootless binary to RootHide.
+          # xz keeps the release gate readable with standard-library Python.
+          dpkg-deb --root-owner-group -Zxz --build "$PKGROOT" "$DEB"
+          dpkg-deb --info "$DEB"
+          python3 verify_deb.py "$DEB" --scheme "$THEOS_PACKAGE_SCHEME" --store-icon "$RUNNER_TEMP/PengMotionWallpaper-icon.png" --expected-tag "$RELEASE_TAG"
+          OUT="$GITHUB_WORKSPACE/out/$THEOS_PACKAGE_SCHEME"
+          mkdir -p "$OUT"
+          cp "$DEB" "$OUT/"
+          cp "$RUNNER_TEMP/PengMotionWallpaper-icon.png" "$OUT/PengMotionWallpaper-icon.png"
+          # Package names are fixed by control; manifest must retain bare filenames.
+          # shellcheck disable=SC2035
+          (cd "$OUT" && shasum -a 256 *.deb PengMotionWallpaper-icon.png > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotionWallpaper-${{ matrix.scheme }}
+          path: out/${{ matrix.scheme }}/*
+          if-no-files-found: error
+
+  validate-dual:
+    name: Assemble and revalidate both native artifacts (NO publication)
+    needs: build
+    if: ${{ needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotionWallpaper-rootless
+          path: incoming/rootless
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotionWallpaper-roothide
+          path: incoming/roothide
+      - name: Assemble both artifacts and repeat final package validation
+        run: |
+          set -euo pipefail
+          python3 --version
+          command -v dpkg-deb
+          python3 MotionWallpaper/build-support/assemble_release.py --rootless incoming/rootless --roothide incoming/roothide --output release
+          shopt -s nullglob
+          for SCHEME in rootless roothide; do
+            case "$SCHEME" in
+              rootless) ARCH=iphoneos-arm64 ;;
+              roothide) ARCH=iphoneos-arm64e ;;
+            esac
+            debs=(release/*_"$ARCH".deb)
+            if (( ${#debs[@]} != 1 )); then echo 'Missing native architecture DEB' >&2; exit 1; fi
+            python3 MotionWallpaper/verify_deb.py "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengMotionWallpaper-icon.png --expected-tag "$RELEASE_TAG"
+          done
+          (cd release && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotionWallpaper-dual-validated
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish approved and strictly validated dual-native release
+    needs: [build, validate-dual]
+    # The reviewed publisher uses the native authenticated web editor, not a PAT.
+    # It posts this marker ONLY with the last, frozen workflow commit after source
+    # review and immutable remote-byte verification. Ordinary pushes never publish.
+    if: ${{ ((github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.id == github.sha && contains(github.event.head_commit.message, '[motionwallpaper-reviewed-release]'))) && github.repository == 'Jsxl-png/ji-shi-xing-le' && needs.build.result == 'success' && needs.validate-dual.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Reassemble original native outputs, not a caller-provided release folder.
+      # Both matrix jobs and the read-only dual-validation job must have passed.
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotionWallpaper-rootless
+          path: incoming/rootless
+      - uses: actions/download-artifact@v4
+        with:
+          name: MotionWallpaper-roothide
+          path: incoming/roothide
+      - name: Repeat strict dual assembly and bind publication to this commit
+        run: |
+          set -euo pipefail
+          python3 MotionWallpaper/build-support/assemble_release.py --rootless incoming/rootless --roothide incoming/roothide --output release
+          shopt -s nullglob
+          for SCHEME in rootless roothide; do
+            case "$SCHEME" in
+              rootless) ARCH=iphoneos-arm64 ;;
+              roothide) ARCH=iphoneos-arm64e ;;
+              *) exit 1 ;;
+            esac
+            debs=(release/*_"$ARCH".deb)
+            if (( ${#debs[@]} != 1 )); then echo 'Exactly one validated DEB per native scheme required' >&2; exit 1; fi
+            python3 MotionWallpaper/verify_deb.py "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengMotionWallpaper-icon.png --expected-tag "$RELEASE_TAG"
+          done
+          (cd release && sha256sum --check SHA256SUMS)
+          python3 MotionWallpaper/build-support/prepare_publication.py --directory release --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/motion-publication.json"
+      - name: Create exact-commit tag and draft, verify all four assets, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 MotionWallpaper/build-support/publish_release.py --directory release --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" --manifest "$RUNNER_TEMP/motion-publication.json"

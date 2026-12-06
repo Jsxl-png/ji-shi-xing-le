@@ -20,4 +20,24 @@ class GateTests(unittest.TestCase):
  def test_generate_icons_before_native_tests_and_compile(self):
   b=self.wf.split('\n  build:\n',1)[1].split('\n  validate-dual:\n',1)[0]
   gen=b.index('python3 build-support/prepare_icons.py');self.assertLess(gen,b.index('python3 -m unittest -v test_verify.py'));self.assertLess(gen,b.index('gmake package'))
+ def test_fixed_candidate_tag_not_run_number(self):
+  self.assertIn('RELEASE_TAG: peng-motionwallpaper-build-2',self.wf)
+  self.assertNotIn('github.run_number',self.wf)
+ def test_all_required_suites_explicit_in_both_modes(self):
+  b=self.wf.split('\n  build:\n',1)[1].split('\n  validate-dual:\n',1)[0]
+  p=self.wf.split('\n  publication-tests:\n',1)[1].split('\n  build:\n',1)[0]
+  for mode in ('','-O '):
+   self.assertIn('python3 '+mode+'-m unittest -v test_publication.py test_workflow_gate.py',p)
+   for suite in ('prefs/test_prefs.py prefs/test_persistence.py','test_verify.py'):
+    command='python3 '+mode+'-m unittest -v '+suite
+    self.assertIn(command,b);self.assertLess(b.index(command),b.index('gmake package'))
+  self.assertNotIn('unittest discover',self.wf)
+  self.assertNotIn('continue-on-error',self.wf)
+  self.assertIn('needs: publication-tests',b)
+ def test_native_matrix_target_and_strict_final_gates(self):
+  self.assertIn('scheme: [rootless, roothide]',self.wf)
+  self.assertIn('TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"',self.wf)
+  self.assertEqual(self.wf.count('python3 MotionWallpaper/build-support/assemble_release.py'),2)
+  self.assertEqual(self.wf.count('--expected-tag "$RELEASE_TAG"'),3)
+  self.assertIn('publish_release.py --directory release --tag "$RELEASE_TAG" --commit "$GITHUB_SHA"',self.release)
 if __name__=='__main__': unittest.main()

@@ -141,19 +141,20 @@ class CompletePackageTests(unittest.TestCase):
         require(shutil.which('dpkg-deb') is not None,'dpkg-deb required for complete regression coverage')
         require((ROOT/'prefs/generate_icon.py').is_file(),'original icon generator required; never skip package regressions')
         r=pathlib.Path(t)/'root'; (r/'DEBIAN').mkdir(parents=True)
-        control=(ROOT/'control').read_text(); control='\n'.join(x for x in control.splitlines() if not x.startswith(('Architecture:','Icon:')))+'\nArchitecture: '+('iphoneos-arm64' if scheme=='rootless' else 'iphoneos-arm64e')+'\nIcon: https://github.com/Jsxl-png/ji-shi-xing-le/releases/download/peng-motionwallpaper-build-2/PengMotionWallpaper-icon.png\n'
+        control=(ROOT/'control').read_text(); control='\n'.join(x for x in control.splitlines() if not x.startswith(('Architecture:','Icon:')))+'\nArchitecture: '+('iphoneos-arm64' if scheme=='rootless' else 'iphoneos-arm64e')+'\nIcon: https://github.com/Jsxl-png/ji-shi-xing-le/releases/download/peng-motionwallpaper-build-3/PengMotionWallpaper-icon.png\n'
         (r/'DEBIAN/control').write_text(control)
         base=r/('var/jb/Library' if scheme=='rootless' else 'Library'); bundle=base/'PreferenceBundles/PengMotionWallpaperPrefs.bundle'; bundle.mkdir(parents=True)
-        info={'CFBundleIdentifier':'com.penggg.motionwallpaper.prefs','CFBundleExecutable':'PengMotionWallpaperPrefs','NSPrincipalClass':'PMPrefsController','CFBundleShortVersionString':'0.1.1','CFBundleVersion':'2','MinimumOSVersion':'15.0','CFBundleIconFile':'icon.png','CFBundlePackageType':'BNDL'}
+        info={'CFBundleIdentifier':'com.penggg.motionwallpaper.prefs','CFBundleExecutable':'PengMotionWallpaperPrefs','NSPrincipalClass':'PMPrefsController','CFBundleShortVersionString':'0.1.2','CFBundleVersion':'3','MinimumOSVersion':'15.0','CFBundleIconFile':'icon.png','CFBundlePackageType':'BNDL'}
         (bundle/'Info.plist').write_bytes(plistlib.dumps(info)); generator=icon_generator(ROOT)
         for name,size in (('icon.png',29),('icon@2x.png',58),('icon@3x.png',87)): (bundle/name).write_bytes(generator.icon_png(size))
-        if (ROOT/'prefs/Resources/Root.plist').is_file(): shutil.copy(ROOT/'prefs/Resources/Root.plist',bundle/'Root.plist')
+        if (ROOT/'prefs/Resources/Root.plist').is_file():
+            shutil.copyfile(ROOT/'prefs/Resources/Root.plist',bundle/'Root.plist'); (bundle/'Root.plist').chmod(0o644)
         (bundle/'PengMotionWallpaperPrefs').write_bytes(universal(fixture_binary(0,scheme,True),fixture_binary(2,scheme,True))); (bundle/'PengMotionWallpaperPrefs').chmod(0o755)
         tweak=base/'MobileSubstrate/DynamicLibraries/PengMotionWallpaper.dylib'; tweak.parent.mkdir(parents=True)
         tweak.write_bytes(universal(fixture_binary(0,scheme),fixture_binary(2,scheme))); tweak.chmod(0o755)
         (tweak.parent/'PengMotionWallpaper.plist').write_bytes(plistlib.dumps({'Filter':{'Bundles':['com.apple.springboard']}}))
         entry=base/'PreferenceLoader/Preferences/PengMotionWallpaperPrefs.plist'; entry.parent.mkdir(parents=True)
-        shutil.copy(ROOT/'build-support/resources/Library/PreferenceLoader/Preferences/PengMotionWallpaperPrefs.plist',entry)
+        shutil.copyfile(ROOT/'build-support/resources/Library/PreferenceLoader/Preferences/PengMotionWallpaperPrefs.plist',entry); entry.chmod(0o644)
         profile=base/'libSandy/PengMotionWallpaper_ReadOnly.plist'; profile.parent.mkdir(parents=True)
         profile.write_bytes(plistlib.dumps({'AllowedProcesses':['SpringBoard'],'Extensions':[{'type':'file','extension_class':'com.apple.app-sandbox.read','path':('/rootfs' if scheme=='roothide' else '')+p} for p in ('/var/mobile/Library/Preferences/com.penggg.motionwallpaper.plist','/var/mobile/Library/PengMotionWallpaper')]}))
         store=pathlib.Path(t)/'icon.png'; store.write_bytes(generator.icon_png(512))
@@ -164,19 +165,19 @@ class CompletePackageTests(unittest.TestCase):
         from verify_deb import check
         for scheme in ('rootless','roothide'):
             with tempfile.TemporaryDirectory() as t:
-                deb,store=self.fixture(t,scheme); self.assertTrue(check(deb,scheme,store,'peng-motionwallpaper-build-2')['passed'])
+                deb,store=self.fixture(t,scheme); self.assertTrue(check(deb,scheme,store,'peng-motionwallpaper-build-3')['passed'])
     def rejection(self,change,scheme='rootless'):
         from verify_deb import check
         with tempfile.TemporaryDirectory() as t:
             deb,store=self.fixture(t,scheme,change)
-            with self.assertRaises(ValueError): check(deb,scheme,store,'peng-motionwallpaper-build-2')
+            with self.assertRaises(ValueError): check(deb,scheme,store,'peng-motionwallpaper-build-3')
     def test_unexpected_media(self): self.rejection(lambda r,b,p,t:(b/'leaked.mp4').write_bytes(b'private'))
     def test_missing_prefs(self): self.rejection(lambda r,b,p,t:(p/'PengMotionWallpaperPrefs').unlink())
     def test_wrong_icon(self): self.rejection(lambda r,b,p,t:(p/'icon.png').write_bytes(b'not PNG'))
     def test_bad_minimum_one_tweak_slice(self): self.rejection(lambda r,b,p,t:t.write_bytes(universal(fixture_binary(0,'rootless'),fixture_binary(2,'rootless',bad_min=True))))
     def test_rootless_renamed_roothide_not_native(self): self.rejection(lambda r,b,p,t:t.write_bytes(universal(fixture_binary(0,'rootless'),fixture_binary(2,'rootless'))),'roothide')
     def test_incorrect_version(self):
-        self.rejection(lambda r,b,p,t:(r/'DEBIAN/control').write_text((r/'DEBIAN/control').read_text().replace('Version: 0.1.1','Version: 0.1.0')))
+        self.rejection(lambda r,b,p,t:(r/'DEBIAN/control').write_text((r/'DEBIAN/control').read_text().replace('Version: 0.1.2','Version: 0.1.0')))
     def test_wrong_principal(self):
         def change(r,b,p,t):
             f=p/'Info.plist'; d=plistlib.loads(f.read_bytes()); d['NSPrincipalClass']='Wrong'; f.write_bytes(plistlib.dumps(d))
@@ -186,20 +187,22 @@ class CompletePackageTests(unittest.TestCase):
 class RepairVersionTests(unittest.TestCase):
     def test_source_and_bundle_version_build_are_current(self):
         from verify_source import VERSION, BUILD, check_shared_version
-        self.assertEqual((VERSION,BUILD),('0.1.1','2'))
+        self.assertEqual((VERSION,BUILD),('0.1.2','3'))
         check_info(plistlib.loads((ROOT/'prefs/Info.plist').read_bytes()))
         check_shared_version((ROOT/'PMShared.h').read_text())
     def test_stale_bundle_version_and_build_rejected(self):
         current=plistlib.loads((ROOT/'prefs/Info.plist').read_bytes())
-        for key,value in (('CFBundleShortVersionString','0.1.0'),('CFBundleVersion','1')):
+        for key,value in (('CFBundleShortVersionString','0.1.0'),('CFBundleVersion','1'),
+                          ('CFBundleShortVersionString','0.1.1'),('CFBundleVersion','2')):
             with self.subTest(key=key),self.assertRaises(ValueError):
                 check_info(dict(current,**{key:value}))
     def test_stale_or_duplicate_shared_macros_rejected(self):
         from verify_source import check_shared_version
-        good='#define PM_VERSION @"0.1.1"\n#define PM_BUILD @"2"\n'
+        good='#define PM_VERSION @"0.1.2"\n#define PM_BUILD @"3"\n'
         check_shared_version(good)
-        for bad in (good.replace('0.1.1','0.1.0'),good.replace('@"2"','@"1"'),
-                    good+'#define PM_BUILD @"2"\n',good.replace('PM_BUILD','OTHER')):
+        for bad in (good.replace('0.1.2','0.1.0'),good.replace('@"3"','@"1"'),
+                    good.replace('0.1.2','0.1.1'),good.replace('@"3"','@"2"'),
+                    good+'#define PM_BUILD @"3"\n',good.replace('PM_BUILD','OTHER')):
             with self.subTest(bad=bad),self.assertRaises(ValueError): check_shared_version(bad)
 
 if __name__=='__main__': unittest.main()

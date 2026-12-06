@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Source contract regression checks; NOT a substitute for real-device tests."""
+if not __debug__:
+    raise RuntimeError('Validation refuses Python optimization; assertions are mandatory')
+
 import argparse, pathlib, plistlib, re
 from verify_features023 import (SCHEMES, SOURCE_ICON, REAL_USER_PATHS, DESCRIPTION, VALIDATION_SCOPE, variant_contract,
                                 verify_entry, verify_profile, verify as verify_features023)
@@ -18,8 +21,8 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.4'
-assert info['CFBundleVersion'] == '7'
+assert info['CFBundleShortVersionString'] == '0.2.5'
+assert info['CFBundleVersion'] == '8'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
 verify_entry(entry, scheme)
@@ -55,10 +58,10 @@ assert '[NSNotificationCenter.defaultCenter removeObserver:self]' in preview
 assert 'applyPreferences:snapshot on:on' in preview and 'BOOL on = strongSelf.isOn;' in preview
 assert 'PSWritePrefs(next)' in prefs and 'PSReadPrefs()' in prefs
 assert '@"enabled":@NO' in prefs
-inspector = prefs.split('static BOOL PSInspectImage(', 1)[1].split('// Preview deliberately', 1)[0]
+inspector = (root / 'PSTheme.h').read_text() + prefs.split('static BOOL PSInspectImage(', 1)[1].split('// Preview deliberately', 1)[0]
 for fmt in ['public.png', 'public.jpeg', 'com.compuserve.gif']:
     assert fmt in inspector
-assert 'if (!supported)' in inspector
+assert 'PSAssetByteLimit(type,allowHEIF)' in inspector
 resources = (root / 'prefs/Makefile').read_text()
 assert 'PengSwitchPrefs_RESOURCE_FILES = Info.plist' in resources
 assert 'Root.plist' not in resources
@@ -87,7 +90,7 @@ assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.4' in control and ('Architecture: ' + contract['architecture']) in control
+assert 'Version: 0.2.5' in control and ('Architecture: ' + contract['architecture']) in control
 assert len([x for x in control if x.startswith('Architecture:')]) == 1, 'One native scheme-specific package architecture'
 assert 'Author: 鹏gg' in control
 assert any(x.startswith('Description: ' + DESCRIPTION) for x in control), 'Chinese package description'
@@ -139,4 +142,4 @@ for variant, filename in [('rootless', 'libsandy.tbd'), ('roothide', 'libsandy-r
 icons = [x for x in control if x.startswith('Icon:')]
 assert icons == ([] if scheme == 'roothide' else ['Icon: ' + SOURCE_ICON]), 'Source Icon: rootless file fallback, RootHide absent'
 verify_features023(root)
-print(f'PASS ({VALIDATION_SCOPE}): 0.2.4 {scheme} prepared source, native dual-architecture target iOS15/SDK16.5, exact profile/interface/entry contracts; static only, no UIKit/device or native-build claim.')
+print(f'PASS ({VALIDATION_SCOPE}): 0.2.5 {scheme} prepared source, native dual-architecture target iOS15/SDK16.5, exact profile/interface/entry contracts; static only, no UIKit/device or native-build claim.')

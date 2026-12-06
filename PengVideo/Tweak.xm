@@ -15,9 +15,13 @@ static char PVHostSurfacesKey;
 static char PVPlayerStatusContext;
 static char PVLooperStatusContext;
 static char PVLayerReadyContext;
+@class PVVideoSurface;
+static BOOL PVSettingsProcess = NO;
+static void PVReconcileSettings(void);
 static void PVReconcile(void);
 static void PVRefreshSystemState(void);
 static void PVStartRuntime(void);
+static PVVideoSurface *PVReconcileCards(BOOL active, BOOL mount);
 // Injection happens before UIApplication/UIScreen has finished initializing.
 // Every UIKit/player entry point stays inert until a real launch/UI callback.
 static BOOL PVLaunchObserved = NO;
@@ -559,7 +563,7 @@ static UIView *PVFindWallpaper(UIView *root, BOOL control) {
     return best;
 }
 static void PVRepairMount(PVVideoSurface *surface) {
-    if (!PVRuntimeReady || PVApplyingConfiguration) return;
+    if (PVSettingsProcess || !PVRuntimeReady || PVApplyingConfiguration) return;
     UIView *host = surface.mountHost;
     if (!host || surface.superview != host || surface.repairingOrder) return;
     surface.repairingOrder = YES;
@@ -749,6 +753,257 @@ static void PVMount(UIViewController *controller, PVVideoSurface *surface) {
     }
     PVRepairMount(surface);
 }
+// 0.3.0 notification-card adapters. Evidence (not an OS compatibility promise):
+// MTACS/iOS-17-Runtime-Headers: UserNotificationsUIKit/NCNotificationShortLookView,
+// NCNotificationListCell; PlatterKit/PLPlatterActionButton, PLPlatterActionButtonsView.
+// 0xkuj/NotificationsGroupCount/main/Tweak.xm also uses ShortLook on iOS 16.
+// iOS 15/16 private layouts are NOT assumed identical: metadata, getter types,
+// ancestry and foreground ordering must all pass on the actual device.
+// No generic UIView hook, KVC, localized-title matching or system blur mutation.
+typedef NS_ENUM(NSUInteger, PVCardScene) {
+    PVCardNotification, PVCardOptions, PVCardClear, PVCardSceneCount
+};
+static const NSUInteger PVCardDecoderLimit = 4;
+static const NSUInteger PVCardHostLimit = 64;
+static BOOL PVCardEnabled[PVCardSceneCount];
+static float PVCardVolumes[PVCardSceneCount];
+static NSString *PVCardPaths[PVCardSceneCount];
+static NSUInteger PVCardConfigurationRevision = 1;
+static char PVCardSceneKey;
+static NSHashTable<UIView *> *PVCardHosts;
+static BOOL PVUpdatingCards;
+static BOOL PVAnyCardPlaying;
+@interface PVCardSlot : NSObject
+@property(nonatomic, strong) PVVideoSurface *surface;
+@property(nonatomic, weak) UIView *owner;
+@property(nonatomic, weak) UIView *background;
+@property(nonatomic, weak) UIView *foreground;
+@property(nonatomic) PVCardScene scene;
+@property(nonatomic) NSUInteger revision;
+@end
+@implementation PVCardSlot
+@end
+static NSMutableArray<PVCardSlot *> *PVCardSlots;
+
+static NSString *PVCardPrefix(PVCardScene scene) {
+    switch (scene) {
+        case PVCardNotification: return @"notification";
+        case PVCardOptions: return @"notificationOptions";
+        case PVCardClear: return @"notificationClear";
+        default: return nil;
+    }
+}
+static BOOL PVCardIsClass(id object, NSString *name) {
+    Class cls = NSClassFromString(name);
+    return cls && [object isKindOfClass:cls];
+}
+static id PVCardObject(id object, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    Method method = class_getInstanceMethod(object_getClass(object), selector);
+    if (!method || method_getNumberOfArguments(method) != 2) return nil;
+    char type[16] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    if (type[0] != '@') return nil; // Never cast a scalar/struct getter as id.
+    return ((id (*)(id, SEL))objc_msgSend)(object, selector);
+}
+static UIView *PVCardView(id object, NSString *name) {
+    id result = PVCardObject(object, name);
+    return [result isKindOfClass:UIView.class] ? result : nil;
+}
+static UIView *PVCardAncestor(UIView *view, NSString *name) {
+    for (NSUInteger depth = 0; view && depth < 24; ++depth, view = view.superview)
+        if (PVCardIsClass(view, name)) return view;
+    return nil;
+}
+static BOOL PVCardVisible(UIView *owner) {
+    if (!owner.window || CGRectIsEmpty(owner.bounds)) return NO;
+    CGRect visible = [owner convertRect:owner.bounds toView:owner.window];
+    if (CGRectIsNull(visible) || CGRectIsEmpty(visible) ||
+        !isfinite(visible.origin.x) || !isfinite(visible.origin.y) ||
+        !isfinite(visible.size.width) || !isfinite(visible.size.height)) return NO;
+    UIView *view = owner;
+    for (NSUInteger depth = 0; view && depth < 40; ++depth, view = view.superview) {
+        if (view.hidden || view.alpha < 0.02) return NO;
+        if (view.clipsToBounds || view == owner.window) {
+            visible = CGRectIntersection(visible, [view convertRect:view.bounds toView:owner.window]);
+            if (CGRectIsNull(visible) || CGRectIsEmpty(visible)) return NO;
+        }
+        if (view == owner.window) return YES;
+    }
+    return NO; // Unknown/deep/offscreen owners fail closed.
+}
+// Return a direct sibling boundary, never walk descendants looking for labels.
+static UIView *PVCardBranch(UIView *view, UIView *parent) {
+    for (NSUInteger depth = 0; view && depth < 16; ++depth, view = view.superview)
+        if (view.superview == parent) return view;
+    return nil;
+}
+static BOOL PVCardResolve(UIView *owner, PVCardScene scene, UIView **backgroundOut, UIView **foregroundOut) {
+    UIView *background = nil, *foreground = nil;
+    if (scene == PVCardNotification && PVCardIsClass(owner, @"NCNotificationShortLookView")) {
+        BOOL prohibited = NO;
+        if (PVReadBool(owner, @"screenCaptureProhibited", &prohibited) && prohibited) return NO;
+        background = PVCardView(owner, @"backgroundMaterialView");
+        foreground = PVCardView(owner, @"notificationContentView") ?: PVCardView(owner, @"_notificationContentView");
+    } else if (PVCardIsClass(owner, @"PLPlatterActionButton") &&
+               PVCardAncestor(owner, @"NCNotificationListCell")) {
+        background = PVCardView(owner, @"backgroundView");
+        foreground = PVCardView(owner, @"titleLabel");
+    }
+    UIView *parent = background.superview;
+    if (!background || !parent || !foreground || background.hidden || foreground.hidden ||
+        background.alpha < 0.02 || parent == background ||
+        !(parent == owner || [parent isDescendantOfView:owner])) return NO;
+    UIView *branch = PVCardBranch(foreground, parent);
+    if (!branch || branch == background) return NO;
+    NSUInteger bg = [parent.subviews indexOfObjectIdenticalTo:background];
+    NSUInteger fg = [parent.subviews indexOfObjectIdenticalTo:branch];
+    // Only insert immediately above the known background, strictly below the
+    // verified content branch. A negative foreground zPosition is unsupported.
+    if (bg == NSNotFound || fg == NSNotFound || bg >= fg ||
+        background.layer.zPosition > branch.layer.zPosition) return NO;
+    for (NSUInteger index = bg + 1; index < parent.subviews.count; ++index) {
+        UIView *sibling = parent.subviews[index];
+        if (![sibling isKindOfClass:PVVideoSurface.class] &&
+            sibling.layer.zPosition < background.layer.zPosition) return NO;
+    }
+    *backgroundOut = background;
+    *foregroundOut = branch;
+    return YES;
+}
+static void PVRetireCardSlot(PVCardSlot *slot) {
+    [slot.surface setPlaybackRequested:NO];
+    [slot.surface disposePlayer];
+    [slot.surface removeFromSuperview];
+    slot.owner = nil;
+    slot.background = nil;
+    slot.foreground = nil;
+    slot.revision = 0;
+}
+static void PVForgetCard(UIView *owner) {
+    if (!PVRuntimeReady || !NSThread.isMainThread) return;
+    [PVCardHosts removeObject:owner];
+    objc_setAssociatedObject(owner, &PVCardSceneKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for (PVCardSlot *slot in PVCardSlots)
+        if (slot.owner == owner) PVRetireCardSlot(slot);
+}
+static void PVRegisterCard(UIView *owner, PVCardScene scene) {
+    if (!PVRuntimeReady || PVApplyingConfiguration || !NSThread.isMainThread || PVUpdatingCards) return;
+    if (!PVEnabled || !PVCardEnabled[scene] || PVCardPaths[scene].length == 0 || !PVCardVisible(owner)) {
+        PVForgetCard(owner);
+        PVReconcile();
+        return;
+    }
+    if (!PVCardHosts) PVCardHosts = [NSHashTable weakObjectsHashTable];
+    if (PVCardHosts.count >= PVCardHostLimit) {
+        for (UIView *old in PVCardHosts.allObjects) if (!PVCardVisible(old)) PVForgetCard(old);
+    }
+    if (![PVCardHosts containsObject:owner] && PVCardHosts.count >= PVCardHostLimit) return;
+    objc_setAssociatedObject(owner, &PVCardSceneKey, @(scene), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [PVCardHosts addObject:owner];
+    PVReconcile();
+}
+
+// Returns the sole card audio winner. Each slot owns its own layer/player;
+// a layer is NEVER shared/reparented between two simultaneous card owners.
+static PVVideoSurface *PVReconcileCards(BOOL active, BOOL mount) {
+    if (!PVRuntimeReady || PVApplyingConfiguration || PVUpdatingCards) return nil;
+    PVUpdatingCards = YES;
+    PVAnyCardPlaying = NO;
+    if (!PVCardSlots) PVCardSlots = [NSMutableArray new];
+    for (PVCardSlot *slot in PVCardSlots) {
+        UIView *owner = slot.owner, *background = nil, *foreground = nil;
+        NSNumber *scene = objc_getAssociatedObject(owner, &PVCardSceneKey);
+        BOOL valid = active && PVEnabled && owner && scene && scene.unsignedIntegerValue == slot.scene &&
+            PVCardEnabled[slot.scene] && PVCardPaths[slot.scene].length && PVCardVisible(owner) &&
+            PVCardResolve(owner, slot.scene, &background, &foreground);
+        if (!valid) { if (slot.owner || slot.surface.queue) PVRetireCardSlot(slot); continue; }
+        slot.background = background;
+        slot.foreground = foreground;
+    }
+    if (active && PVEnabled && mount) {
+        // Weak, bounded, event-fed registry; never enumerate windows or a global
+        // UIView tree. Existing visible owners retain their slots (no thrashing).
+        for (UIView *owner in PVCardHosts.allObjects) {
+            NSNumber *number = objc_getAssociatedObject(owner, &PVCardSceneKey);
+            if (!number || number.unsignedIntegerValue >= PVCardSceneCount) continue;
+            PVCardScene scene = (PVCardScene)number.unsignedIntegerValue;
+            if (!PVCardEnabled[scene] || !PVCardPaths[scene].length || !PVCardVisible(owner)) continue;
+            PVCardSlot *assigned = nil;
+            for (PVCardSlot *slot in PVCardSlots) if (slot.owner == owner) { assigned = slot; break; }
+            if (assigned) continue;
+            UIView *background = nil, *foreground = nil;
+            if (!PVCardResolve(owner, scene, &background, &foreground)) continue;
+            for (PVCardSlot *slot in PVCardSlots) if (!slot.owner) { assigned = slot; break; }
+            if (!assigned && PVCardSlots.count < PVCardDecoderLimit) {
+                assigned = [PVCardSlot new];
+                assigned.surface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
+                assigned.surface.alpha = 0.55; // Native material remains for text contrast.
+                [PVCardSlots addObject:assigned];
+            }
+            if (!assigned && scene != PVCardNotification) {
+                // A visible swipe option may preempt one message slot instead
+                // of disappearing behind four already admitted notifications.
+                for (PVCardSlot *slot in PVCardSlots) if (slot.scene == PVCardNotification && slot.owner) {
+                    PVRetireCardSlot(slot); assigned = slot; break;
+                }
+            }
+            if (!assigned) continue; // Excess cards retain Apple's original background.
+            assigned.owner = owner;
+            assigned.scene = scene;
+            assigned.background = background;
+            assigned.foreground = foreground;
+            assigned.revision = 0;
+        }
+    }
+    for (PVCardSlot *slot in PVCardSlots) {
+        if (!slot.owner) continue;
+        PVVideoSurface *surface = slot.surface;
+        if (slot.revision != PVCardConfigurationRevision) {
+            [surface configurePath:PVCardPaths[slot.scene] enabled:YES volume:0 force:NO];
+            slot.revision = PVCardConfigurationRevision;
+        }
+        if (!mount) continue; // Safety poll may pause/retire, never mount/repair.
+        UIView *background = slot.background, *parent = background.superview;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        surface.frame = [background convertRect:background.bounds toView:parent];
+        surface.layer.cornerRadius = MAX(background.layer.cornerRadius, slot.owner.layer.cornerRadius);
+        if (surface.layer.cornerRadius <= 0) surface.layer.cornerRadius = MIN(20, surface.bounds.size.height / 2);
+        surface.layer.zPosition = background.layer.zPosition;
+        NSArray *siblings = parent.subviews;
+        NSUInteger bg = [siblings indexOfObjectIdenticalTo:background];
+        NSUInteger own = [siblings indexOfObjectIdenticalTo:surface];
+        if (surface.superview != parent || own != bg + 1) [parent insertSubview:surface aboveSubview:background];
+        [CATransaction commit];
+    }
+    // Stable preference: clear > options > message, at most ONE audible card.
+    PVCardSlot *audioWinner = nil;
+    for (PVCardSlot *slot in PVCardSlots) {
+        if (!slot.owner || !slot.surface.queue || slot.surface.failed ||
+            slot.surface.queue.status != AVPlayerStatusReadyToPlay || PVCardVolumes[slot.scene] <= 0) continue;
+        if (!audioWinner || slot.scene > audioWinner.scene) audioWinner = slot;
+    }
+    // Silence previous winners BEFORE unmuting the next. Ambient never steals
+    // the system media session, and volume=0 does not configure an audio session.
+    for (PVCardSlot *slot in PVCardSlots) if (slot.owner && slot != audioWinner) {
+        slot.surface.requestedVolume = 0;
+        if (!slot.surface.queue.muted) slot.surface.queue.muted = YES;
+    }
+    // Wallpaper losers must be muted synchronously, not after the card starts.
+    if (audioWinner) for (PVVideoSurface *wallpaper in @[PVHomeSurface, PVLockSurface, PVControlSurface]) {
+        wallpaper.requestedVolume = 0;
+        wallpaper.queue.muted = YES;
+    }
+    for (PVCardSlot *slot in PVCardSlots) if (slot.owner) {
+        slot.surface.requestedVolume = slot == audioWinner ? PVCardVolumes[slot.scene] : 0;
+        [slot.surface setPlaybackRequested:YES];
+        if (slot.surface.playbackRequested) PVAnyCardPlaying = YES;
+    }
+    PVUpdatingCards = NO;
+    return audioWinner.surface;
+}
+
 static void PVApplyConfiguration(BOOL force) {
     if (!PVLaunchObserved || (!PVRuntimeReady && !PVRuntimeInitializing) || PVApplyingConfiguration) return;
     PVApplyingConfiguration = YES;
@@ -767,7 +1022,7 @@ static void PVApplyConfiguration(BOOL force) {
     PVApplyingConfiguration = NO;
 }
 static void PVReconcileWithMounting(BOOL mount) {
-    if (!PVRuntimeReady || PVApplyingConfiguration) return;
+    if (!PVRuntimeReady || PVApplyingConfiguration || PVUpdatingCards) return;
     NSCAssert(NSThread.isMainThread, @"PengVideo must run on the main thread");
     BOOL active = PVScreenOn && !PVAudioInterrupted;
     BOOL playControl = PVEnabled && PVControlEnabled && active && PVControlVisible && !PVControlDisappearing;
@@ -792,6 +1047,10 @@ static void PVReconcileWithMounting(BOOL mount) {
     if (!playHome) [PVHomeSurface setPlaybackRequested:NO];
     if (!playLock) [PVLockSurface setPlaybackRequested:NO];
     if (!playControl) [PVControlSurface setPlaybackRequested:NO];
+    PVVideoSurface *cardAudio = PVReconcileCards(active && !PVControlVisible, mount);
+    PVHomeSurface.requestedVolume = cardAudio ? 0 : PVHomeVolume;
+    PVLockSurface.requestedVolume = cardAudio ? 0 : PVLockVolume;
+    PVControlSurface.requestedVolume = PVControlVolume;
     if (playControl) [PVControlSurface setPlaybackRequested:YES];
     else if (playLock) [PVLockSurface setPlaybackRequested:YES];
     else if (playHome) [PVHomeSurface setPlaybackRequested:YES];
@@ -803,9 +1062,10 @@ static void PVReconcileWithMounting(BOOL mount) {
         if (PVControlVisible && !PVControlDisappearing) PVMount(PVControlController, PVControlSurface);
     }
     PVUpdateWatchdog(PVScreenOn && (PVHomeSurface.playbackRequested || PVLockSurface.playbackRequested ||
-                     PVControlSurface.playbackRequested));
+                     PVControlSurface.playbackRequested || PVAnyCardPlaying));
 }
 static void PVReconcile(void) {
+    if (PVSettingsProcess) { PVReconcileSettings(); return; }
     PVReconcileWithMounting(YES);
 }
 static void PVBeginControlDismissal(void) {
@@ -850,12 +1110,30 @@ static void PVReadPreferences(void) {
     PVLockVolume = PVVolume(preferences[@"lockVolume"]);
     PVHomeVolume = PVVolume(preferences[@"homeVolume"]);
     PVControlVolume = PVVolume(preferences[@"controlVolume"]);
+    // Six-scene sound contract: preserve old installations without a sound
+    // toggle, but honor an explicit NO even if their saved slider is nonzero.
+    if (!PVBool(preferences, @"lockSoundEnabled", PVLockVolume > 0)) PVLockVolume = 0;
+    if (!PVBool(preferences, @"homeSoundEnabled", PVHomeVolume > 0)) PVHomeVolume = 0;
+    if (!PVBool(preferences, @"controlSoundEnabled", PVControlVolume > 0)) PVControlVolume = 0;
     PVLockPath = [PVPath(preferences[@"lockPath"], @"/var/mobile/Library/PengLockVideo/lock.mp4") copy];
     PVHomePath = [PVPath(preferences[@"homePath"], @"/var/mobile/Library/PengLockVideo/home.mp4") copy];
     PVControlPath = [PVPath(preferences[@"controlPath"], @"/var/mobile/Library/PengLockVideo/control.mp4") copy];
+    // Libraries remain prefs-owned (<prefix>Library); only the atomically
+    // selected <prefix>VideoPath is consumed here. Existing three keys unchanged.
+    for (NSUInteger scene = 0; scene < PVCardSceneCount; ++scene) {
+        NSString *prefix = PVCardPrefix((PVCardScene)scene);
+        PVCardEnabled[scene] = PVBool(preferences, [prefix stringByAppendingString:@"Enabled"], NO);
+        PVCardPaths[scene] = [PVPath(preferences[[prefix stringByAppendingString:@"VideoPath"]], @"") copy];
+        BOOL sound = PVBool(preferences, [prefix stringByAppendingString:@"SoundEnabled"], NO);
+        PVCardVolumes[scene] = sound ? PVVolume(preferences[[prefix stringByAppendingString:@"Volume"]]) : 0;
+    }
+    ++PVCardConfigurationRevision;
+    // widget was a misreading of the reference's option/clear backgrounds.
+    // No widget hook. media is deliberately unsupported: no verified lock-only
+    // background/foreground adapter yet; never hook every MRU view (includes CC).
 }
 static void PVRefreshSystemState(void) {
-    if (!PVRuntimeReady || PVApplyingConfiguration) return;
+    if (PVSettingsProcess || !PVRuntimeReady || PVApplyingConfiguration) return;
     // Querying the lock manager is preferable to interpreting undocumented
     // numeric states from the lockstate Darwin notification.
     BOOL locked = PVLocked;
@@ -1191,6 +1469,111 @@ static void PVAdoptControlController(UIViewController *controller) {
 %end
 %end
 
+// Only two evidence-backed view classes are hooked. Both retain Apple's
+// gesture/action handlers and labels; PVVideoSurface is noninteractive.
+@interface PVNotificationShortLookView : UIView
+@end
+@interface PVNotificationActionButton : UIControl
+@end
+static void PVUpdateActionCard(UIView *button) {
+    if (!PVRuntimeReady || !NSThread.isMainThread || PVUpdatingCards) return;
+    UIView *group = PVCardAncestor(button.superview, @"PLPlatterActionButtonsView");
+    UIView *cell = PVCardAncestor(button.superview, @"NCNotificationListCell");
+    UIStackView *stack = (UIStackView *)PVCardView(group, @"buttonsStackView");
+    if (!group || !cell || ![stack isKindOfClass:UIStackView.class] ||
+        ![stack.arrangedSubviews containsObject:button]) {
+        PVForgetCard(button);
+        PVReconcile();
+        return;
+    }
+    UIView *defaultButton = PVCardView(group, @"defaultActionButton");
+    if (button == defaultButton) {
+        // The iOS 17 header declares UIAction*, but that does not establish
+        // iOS 16.3's Clear identifier. Destructive/default is NOT sufficient
+        // proof of Clear. Leave this button native until its semantic adapter
+        // is verified; notificationClear preferences are reserved, not support.
+        PVForgetCard(button);
+        PVReconcile();
+    } else if (defaultButton) {
+        PVRegisterCard(button, PVCardOptions);
+    } else { PVForgetCard(button); PVReconcile(); }
+}
+%group PVNotificationShortLookHooks
+%hook PVNotificationShortLookView
+- (void)layoutSubviews {
+    %orig;
+    PVRegisterCard((UIView *)self, PVCardNotification);
+}
+- (void)didMoveToWindow {
+    %orig;
+    PVRegisterCard((UIView *)self, PVCardNotification);
+}
+- (void)willMoveToSuperview:(UIView *)parent {
+    if (!parent) { PVForgetCard((UIView *)self); PVReconcile(); }
+    %orig;
+}
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    PVRegisterCard((UIView *)self, PVCardNotification);
+}
+%end
+%end
+%group PVNotificationActionHooks
+%hook PVNotificationActionButton
+- (void)layoutSubviews {
+    %orig;
+    PVUpdateActionCard((UIView *)self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    PVUpdateActionCard((UIView *)self);
+}
+- (void)willMoveToSuperview:(UIView *)parent {
+    if (!parent) { PVForgetCard((UIView *)self); PVReconcile(); }
+    %orig;
+}
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    PVUpdateActionCard((UIView *)self);
+}
+%end
+%end
+static BOOL PVCardClassHasViewAPI(Class cls, NSArray<NSString *> *getters) {
+    Class viewClass = NSClassFromString(@"UIView");
+    Class ancestor = cls;
+    while (ancestor && ancestor != viewClass) ancestor = class_getSuperclass(ancestor);
+    if (!cls || !ancestor) return NO;
+    for (NSString *name in getters) {
+        Method method = class_getInstanceMethod(cls, NSSelectorFromString(name));
+        char type[16] = {0};
+        if (!method || method_getNumberOfArguments(method) != 2) return NO;
+        method_getReturnType(method, type, sizeof(type));
+        if (type[0] != '@') return NO;
+    }
+    for (NSString *name in @[@"layoutSubviews", @"didMoveToWindow", @"willMoveToSuperview:", @"setHidden:"])
+        if (!class_getInstanceMethod(cls, NSSelectorFromString(name))) return NO;
+    return YES;
+}
+static void PVInstallCardHooks(void) {
+    // Called only AFTER launch, never in ctor. Classes absent from this build
+    // are optional; do not fabricate NCNotificationListCellActionButtonsView.
+    Class shortLook = NSClassFromString(@"NCNotificationShortLookView");
+    if (PVCardClassHasViewAPI(shortLook, @[@"backgroundMaterialView"]) &&
+        (class_getInstanceMethod(shortLook, NSSelectorFromString(@"notificationContentView")) ||
+         class_getInstanceMethod(shortLook, NSSelectorFromString(@"_notificationContentView")))) {
+        %init(PVNotificationShortLookHooks, PVNotificationShortLookView = shortLook);
+        NSLog(@"[PengVideo] Optional notification adapter installed; unknown hierarchies remain native");
+    } else NSLog(@"[PengVideo] Notification adapter unavailable on this build");
+    Class button = NSClassFromString(@"PLPlatterActionButton");
+    Class group = NSClassFromString(@"PLPlatterActionButtonsView");
+    if (PVCardClassHasViewAPI(button, @[@"backgroundView", @"titleLabel"]) &&
+        PVCardClassHasViewAPI(group, @[@"buttonsStackView", @"defaultActionButton", @"defaultAction"]) &&
+        NSClassFromString(@"NCNotificationListCell")) {
+        %init(PVNotificationActionHooks, PVNotificationActionButton = button);
+        NSLog(@"[PengVideo] Optional notification options adapter installed; Clear remains native (semantic identifier unverified)");
+    } else NSLog(@"[PengVideo] Notification options/clear adapters unavailable on this build");
+}
+
 static void PVInstallAudioObservers(void) {
     if (PVProcessObservers) return;
     PVProcessObservers = [NSMutableArray new];
@@ -1268,17 +1651,179 @@ static void PVStartRuntime(void) {
         PVApplyConfiguration(NO);
         PVRuntimeInitializing = NO;
         PVRuntimeReady = YES;
+        PVInstallCardHooks();
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         if (PVLaunchObserver) { [center removeObserver:PVLaunchObserver]; PVLaunchObserver = nil; }
         if (PVActiveObserver) { [center removeObserver:PVActiveObserver]; PVActiveObserver = nil; }
-        NSLog(@"[PengVideo] Launch-safe runtime ready (0.2.2)");
+        NSLog(@"[PengVideo] Launch-safe runtime ready (0.3.0)");
         PVRefreshSystemState();
         PVReconcile();
     });
 }
 
+// Preferences is a separate process/runtime: no SpringBoard controllers,
+// display Darwin tokens, wallpaper surfaces or lock/CC queries are initialized.
+static BOOL PVSettingsEnabled, PVSettingsVisible, PVSettingsApplicationActive;
+static float PVSettingsVolume;
+static NSString *PVSettingsPath;
+static PVVideoSurface *PVSettingsSurface;
+static __weak UIViewController *PVSettingsController;
+static __weak UITableView *PVSettingsTable;
+static UIView *PVSettingsOriginalBackground;
+static UIColor *PVSettingsOriginalColor;
+static NSMutableArray *PVSettingsObservers;
+static void PVRestoreSettingsTable(void) {
+    UITableView *table = PVSettingsTable;
+    if (table.backgroundView == PVSettingsSurface) table.backgroundView = PVSettingsOriginalBackground;
+    if ([table.backgroundColor isEqual:UIColor.clearColor]) table.backgroundColor = PVSettingsOriginalColor;
+    [PVSettingsSurface removeFromSuperview];
+    PVSettingsTable = nil;
+    PVSettingsOriginalBackground = nil;
+    PVSettingsOriginalColor = nil;
+}
+static void PVConfigureSettings(void) {
+    if (!PVRuntimeReady && !PVRuntimeInitializing) return;
+    NSDictionary *preferences = [NSDictionary dictionaryWithContentsOfFile:PVPreferencesPath];
+    if (![preferences isKindOfClass:NSDictionary.class]) preferences = @{};
+    PVEnabled = PVBool(preferences, @"enabled", YES);
+    PVSettingsEnabled = PVBool(preferences, @"settingsEnabled", NO);
+    PVSettingsPath = [PVPath(preferences[@"settingsVideoPath"], @"") copy];
+    PVSettingsVolume = PVBool(preferences, @"settingsSoundEnabled", NO) ? PVVolume(preferences[@"settingsVolume"]) : 0;
+    if (!PVSettingsSurface) {
+        PVSettingsSurface = [[PVVideoSurface alloc] initWithFrame:CGRectZero];
+        PVSettingsSurface.alpha = 0.55;
+    }
+    [PVSettingsSurface configurePath:PVSettingsPath enabled:(PVEnabled && PVSettingsEnabled)
+                             volume:PVSettingsVolume force:NO];
+}
+static void PVReconcileSettings(void) {
+    if (!PVSettingsProcess || !PVRuntimeReady || PVApplyingConfiguration || !NSThread.isMainThread) return;
+    BOOL active = PVSettingsApplicationActive && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+                  !PVAudioInterrupted && PVSettingsVisible;
+    UIViewController *controller = PVSettingsController;
+    UITableView *table = (UITableView *)PVCardView(controller, @"table");
+    BOOL usable = PVEnabled && PVSettingsEnabled && PVSettingsPath.length &&
+        [table isKindOfClass:UITableView.class] && PVCardVisible(table) &&
+        [table isDescendantOfView:controller.viewIfLoaded] &&
+        (!table.backgroundView || table.backgroundView == PVSettingsSurface) &&
+        PVSettingsSurface.sourceFingerprint && !PVSettingsSurface.failed;
+    [PVSettingsSurface setPlaybackRequested:(active && usable)];
+    BOOL frame = PVSettingsSurface.posterView.image ||
+        (PVSettingsSurface.hasDisplayedFrame && PVSettingsSurface.videoLayer.readyForDisplay);
+    if (!usable || !frame) { PVRestoreSettingsTable(); return; }
+    // UITableView's public backgroundView contract puts this behind cells,
+    // headers and scroll indicators. Never clear cell/label/navigation colors.
+    // An existing custom background may carry empty-state text: leave it native.
+    if (table.backgroundView && table.backgroundView != PVSettingsSurface) return;
+    if (PVSettingsTable != table) {
+        PVRestoreSettingsTable();
+        PVSettingsTable = table;
+        PVSettingsOriginalBackground = table.backgroundView;
+        PVSettingsOriginalColor = table.backgroundColor;
+        table.backgroundColor = UIColor.clearColor;
+        table.backgroundView = PVSettingsSurface;
+    }
+    [PVSettingsSurface updatePresentation];
+}
+static void PVStartSettingsRuntime(void) {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ PVStartSettingsRuntime(); }); return; }
+    PVSettingsApplicationActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    if (PVRuntimeReady) { PVConfigureSettings(); PVReconcileSettings(); return; }
+    if (PVRuntimeInitializing) return;
+    PVLaunchObserved = YES;
+    PVRuntimeInitializing = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PVConfigureSettings();
+        PVInstallAudioObservers();
+        notify_register_dispatch(PVReloadNotification, &PVReloadToken, dispatch_get_main_queue(), ^(int token) {
+            (void)token;
+            PVAudioResumeAllowed = YES;
+            ++PVAudioRevision;
+            PVConfigureSettings();
+            PVReconcileSettings();
+        });
+        PVRuntimeInitializing = NO;
+        PVRuntimeReady = YES;
+        NSLog(@"[PengVideo] Launch-safe Preferences runtime ready (0.3.0); PSListController tables only");
+        PVReconcileSettings();
+    });
+}
+@interface PVSettingsListController : UIViewController
+@end
+%group PVSettingsListHooks
+%hook PVSettingsListController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    PVSettingsController = (UIViewController *)self;
+    PVSettingsVisible = YES;
+    PVReconcileSettings();
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    PVSettingsController = (UIViewController *)self;
+    PVSettingsVisible = YES;
+    PVStartSettingsRuntime();
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    if (PVSettingsController == (UIViewController *)self) {
+        PVSettingsVisible = NO;
+        [PVSettingsSurface setPlaybackRequested:NO];
+    }
+    %orig;
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if (PVSettingsController == (UIViewController *)self) PVRestoreSettingsTable();
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (PVSettingsController == (UIViewController *)self) PVReconcileSettings();
+}
+%end
+%end
+static void PVInstallSettingsHooks(void) {
+    Class controller = NSClassFromString(@"PSListController");
+    Class ancestor = controller, base = NSClassFromString(@"UIViewController");
+    while (ancestor && ancestor != base) ancestor = class_getSuperclass(ancestor);
+    Method table = class_getInstanceMethod(controller, NSSelectorFromString(@"table"));
+    char type[16] = {0};
+    if (table) method_getReturnType(table, type, sizeof(type));
+    if (!ancestor || !table || type[0] != '@' || method_getNumberOfArguments(table) != 2) return;
+    %init(PVSettingsListHooks, PVSettingsListController = controller);
+    // Foundation observers only during injection. UIKit/player creation happens
+    // after the real application launch/active notification or viewDidAppear.
+    PVSettingsObservers = [NSMutableArray new];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    for (NSString *name in @[UIApplicationDidFinishLaunchingNotification, UIApplicationDidBecomeActiveNotification]) {
+        id token = [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note; PVStartSettingsRuntime();
+        }];
+        [PVSettingsObservers addObject:token];
+    }
+    id inactive = [center addObserverForName:UIApplicationWillResignActiveNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note; PVSettingsApplicationActive = NO; [PVSettingsSurface setPlaybackRequested:NO];
+        }];
+    [PVSettingsObservers addObject:inactive];
+    id background = [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note; [PVSettingsSurface disposePlayer]; PVRestoreSettingsTable();
+        }];
+    [PVSettingsObservers addObject:background];
+}
+
 %ctor {
     @autoreleasepool {
+        // Foundation-only target guard: iOS 15.x / 16.x / 17.0.x. No model
+        // whitelist, no UIKit version/screen access at injection time.
+        NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
+        if (version.majorVersion < 15 || version.majorVersion > 17 ||
+            (version.majorVersion == 17 && version.minorVersion > 0)) return;
+        if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
+            PVSettingsProcess = YES;
+            PVInstallSettingsHooks();
+            return;
+        }
         if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
         PVReadPreferences(); // Ready before any newly hooked lifecycle method.
         %init;

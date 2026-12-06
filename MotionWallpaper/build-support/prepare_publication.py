@@ -3,10 +3,11 @@
 import argparse, hashlib, json, pathlib, re
 
 REPOSITORY='Jsxl-png/ji-shi-xing-le'
-TAG_RE=r'peng-motionwallpaper-build-2'
+TAG_RE=r'peng-motionwallpaper-build-3'
 PROTECTED_COMMIT='9986a3449d09c0ac2a777a786c2886a2ca6ab806'
-ASSETS=('com.penggg.motionwallpaper_0.1.1_iphoneos-arm64.deb',
-        'com.penggg.motionwallpaper_0.1.1_iphoneos-arm64e.deb',
+PROTECTED_COMMITS={PROTECTED_COMMIT,'19b4193d2191346fc389a87b447323c178e629fa'}
+ASSETS=('com.penggg.motionwallpaper_0.1.2_iphoneos-arm64.deb',
+        'com.penggg.motionwallpaper_0.1.2_iphoneos-arm64e.deb',
         'PengMotionWallpaper-icon.png','SHA256SUMS')
 
 def require(ok,message):
@@ -15,7 +16,7 @@ def require(ok,message):
 def prepare(directory,tag,commit):
     require(re.fullmatch(TAG_RE,tag) is not None,'unexpected MotionWallpaper release tag')
     require(re.fullmatch(r'[0-9a-f]{40}',commit) is not None,'exact Git commit SHA required')
-    require(commit!=PROTECTED_COMMIT,'immutable 0.1.0 build1 commit cannot be republished as the repair')
+    require(commit not in PROTECTED_COMMITS,'immutable build1/build2 commits cannot be republished as build3')
     root=pathlib.Path(directory)
     require(root.is_dir() and not root.is_symlink(),'regular release directory required')
     files=list(root.iterdir())

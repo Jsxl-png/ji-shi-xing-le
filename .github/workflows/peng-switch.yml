@@ -1,5 +1,5 @@
 name: Build Peng Dynamic Switch Dual Native
-# 0.2.4 / build7: only ordinary rootless + native RootHide, iOS 15.0–17.0.
+# 0.2.5 / build8: only ordinary rootless + native RootHide, iOS 15.0–17.0.
 # Both variants contain real arm64 + arm64e Mach-O; neither is a converted DEB.
 # Archive gate fix: accept the real dpkg '.' directory root, never files/links or duplicate aliases.
 # Rebuild after exact external Preferences superclass symbol validation fix.
@@ -173,11 +173,11 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/PengSwitch-release-notes.md" <<'NOTES'
-          作者：鹏gg。PengSwitch 0.2.4 / build7，普通 rootless 与原生 RootHide 两包齐备后统一发行；均由独立干净源码原生编译，不是重命名或转换包。
+          作者：鹏gg。PengSwitch 0.2.5 / build8，普通 rootless 与原生 RootHide 两包齐备后统一发行；均由独立干净源码原生编译，不是重命名或转换包。
 
           商店与系统设置统一为原创紫色开关头像；512×512 商店 PNG 随本次 Release 公开，两个 DEB 的 Icon 字段指向同一固定 tag 的同一个 HTTPS 资源；设置含 1×/2×/3× 图标。
 
-          共 17 款内置主题。第 9 款「须佐与夜凯·联动」重绘为 64×31pt 加长紫红双态轨道，圆形拇指与视觉行程分别保持正确比例；新增第 17 款「薄荷流线」，使用 51×31pt 轨道、薄荷绿 ON／灰色 OFF、白色圆芯及三条错位伸缩淡化流线。其他 15 款设计保持。两款在拖动时保留自定义皮肤，中性底图与运动前景分离；有效自定义素材优先，停止动态恢复完整静态图。私密参考录屏、抽帧不上传公开仓库、不打入包。保留原创页头页脚、原生菜单与四路图片/GIF。
+          共 17 款内置主题。第 9 款「须佐与夜凯·联动」保留 64×31pt 加长紫红双态轨道与 27pt 圆形拇指，加强轨道自身持续运动；第 17 款「薄荷流线」按新视频调整薄荷绿 ON／灰色 OFF、白色圆芯及三条流线的展开收起节奏，保持 51×31pt。其他 15 款设计保持。两款在拖动时保留自定义皮肤，中性底图与运动前景分离；有效自定义素材优先，停止动态恢复完整静态图。私密参考录屏、抽帧不上传公开仓库、不打入包，不承诺未设备比对的像素及时序完全一致。唯一总开关并入顶部导航展示卡片；底部作者独立行删除，最底部居中一行显示名称与动态版本号。保留原生菜单、独立大小及四路图片/GIF。
 
           ON/OFF 拇指独立 60%–180% 调节、默认 100%、5% 一档、分别恢复 100%；兼容旧 thumbScale 配置，拖动只实时预览，结束后保存。只改装饰与第 9 款视觉轨道，不改原生命中区域；长轨道向外延伸的 13pt 不保证可点击，宿主视图仍可能裁剪。拇指最大直径 48.6pt。保留全局标准 UISwitch、平滑过渡、单页设置、旋转速度与四路 PNG/JPEG/GIF。
 
@@ -192,4 +192,4 @@ jobs:
           shopt -s nullglob
           assets=(release/*.deb release/PengSwitch-icon.png release/SHA256SUMS)
           if (( ${#assets[@]} != 4 )); then echo 'Incomplete release asset set' >&2; exit 1; fi
-          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.4 · 双原生测试构建 ${GITHUB_RUN_NUMBER}" --notes-file "$RUNNER_TEMP/PengSwitch-release-notes.md"
+          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.5 · 双原生测试构建 ${GITHUB_RUN_NUMBER}" --notes-file "$RUNNER_TEMP/PengSwitch-release-notes.md"

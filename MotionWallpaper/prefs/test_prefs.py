@@ -39,7 +39,14 @@ class PrefsContractTests(unittest.TestCase):
 
     def test_native_scene_controls(self):
         self.assertIn('return 7;',UI)
-        self.assertIn('section == 0 ? 1 : 4',UI)
+        # Six scene sections retain four controls each. The global section
+        # adds only the user-triggered read-only diagnostic row beneath Enabled.
+        self.assertIn('section == 0 ? 2 : 4',UI)
+        self.assertIn('if (!index.section && index.row == 1)',UI)
+        self.assertIn('cell.textLabel.text = @"运行诊断"',UI)
+        self.assertIn('cell.detailTextLabel.text = self.diagnosticRequest ? @"正在请求…" : @"只读检查"',UI)
+        self.assertIn('if (!index.section && index.row == 1) { [self runDiagnostics]; return; }',UI)
+        self.assertIn('- (void)runDiagnostics',UI)
         for text in ('UISwitch','UISlider','UITableViewStyleInsetGrouped','PMKey(scene,@"Volume")','视频素材库'):
             self.assertIn(text,UI)
 

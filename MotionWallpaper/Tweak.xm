@@ -689,9 +689,17 @@ static void PMReload(void) {
             if (libSandy_applyProfile("PengMotionWallpaper_ReadOnly") != 0)
                 NSLog(@"[PengMotionWallpaper] Read-only sandbox profile unavailable; inaccessible media stays native");
         });
-        CFPreferencesAppSynchronize((__bridge CFStringRef)PMPreferenceDomain);
+        if (!CFPreferencesSynchronize((__bridge CFStringRef)PMPreferenceDomain,
+                                      kCFPreferencesCurrentUser, kCFPreferencesAnyHost)) {
+            NSLog(@"[PengMotionWallpaper] Preference sync failed; retaining last confirmed configuration");
+            return;
+        }
         NSDictionary *raw = CFBridgingRelease(CFPreferencesCopyMultiple(NULL,
             (__bridge CFStringRef)PMPreferenceDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+        if (![raw isKindOfClass:NSDictionary.class]) {
+            NSLog(@"[PengMotionWallpaper] Preference read failed; retaining last confirmed configuration");
+            return;
+        }
         NSMutableDictionary *result = [PMDefaultPreferences() mutableCopy];
         if ([raw isKindOfClass:NSDictionary.class]) for (NSString *key in result.allKeys) {
             id value = raw[key];

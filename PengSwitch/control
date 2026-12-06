@@ -1,8 +1,8 @@
 Package: com.penggg.dynamicswitch
 Name: 鹏的动态开关
-Version: 0.2.2
+Version: 0.2.3
 Architecture: iphoneos-arm64
-Description: 可自定义全局开关的动态效果，支持19款内置主题、图片/GIF和ON/OFF独立拇指大小调节。需兼容的无根越狱与插件注入环境。
+Description: 可自定义全局开关的动态效果，支持16款内置主题、图片/GIF和ON/OFF独立拇指大小调节。需兼容的无根越狱与插件注入环境。
 Maintainer: 鹏gg
 Author: 鹏gg
 Section: Tweaks

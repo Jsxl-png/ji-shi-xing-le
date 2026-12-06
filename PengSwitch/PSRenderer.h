@@ -101,28 +101,51 @@ static inline UIBezierPath *PSVStarPath(CGFloat x, CGFloat y, CGFloat radius) {
     [p closePath]; return p;
 }
 
+// Foreground paths are shared with the complete 64pt static artwork, so stopping
+// motion never swaps to a different face or leaves a second painted silhouette.
+static inline UIBezierPath *PSVWideArmorFlowPath(BOOL lifted) {
+    if (!lifted) return PSVideoWideArmorEnergyPath(NO);
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    // Same M/C topology as the three original rose ribbons; only bends change.
+    [p moveToPoint:CGPointMake(27.5,14)];
+    [p addCurveToPoint:CGPointMake(46,12.3) controlPoint1:CGPointMake(34,15.2) controlPoint2:CGPointMake(39.2,11)];
+    [p addCurveToPoint:CGPointMake(65.5,10.7) controlPoint1:CGPointMake(55,9.5) controlPoint2:CGPointMake(57.7,17.3)];
+    [p moveToPoint:CGPointMake(28.8,16.8)];
+    [p addCurveToPoint:CGPointMake(46.6,15.3) controlPoint1:CGPointMake(35.1,18.4) controlPoint2:CGPointMake(39.8,13.9)];
+    [p addCurveToPoint:CGPointMake(65.5,13.7) controlPoint1:CGPointMake(55.4,13) controlPoint2:CGPointMake(59,20.6)];
+    [p moveToPoint:CGPointMake(21.6,22.6)];
+    [p addCurveToPoint:CGPointMake(41.7,25.4) controlPoint1:CGPointMake(28.9,27) controlPoint2:CGPointMake(34,30.6)];
+    return p;
+}
+static inline void PSBuildWideArmorScene(CALayer *fx, BOOL on) {
+    UIBezierPath *energy=PSVideoWideArmorEnergyPath(on);
+    if (on) {
+        CAShapeLayer *filaments=PSFXShape(fx,@"v.wide.filament",energy,PSVideoColor(0xB385D4,.42),.38,NO);
+        filaments.lineDashPattern=@[@4,@6];
+        PSFXShape(fx,@"v.wide.ribs",PSVideoWideArmorRibsPath(),PSVideoColor(0xB18ADA,.83),.58,NO);
+    } else {
+        PSFXShape(fx,@"v.wide.band.dark",energy,PSVideoColor(0x78253E,.95),2.2,NO);
+        PSFXShape(fx,@"v.wide.band.rose",energy,PSVideoColor(0xECA9AC,.95),.95,NO);
+    }
+    CAShapeLayer *face=PSFXShape(fx,@"v.wide.face",PSVideoWideArmorMaskPath(on),
+        PSVideoColor(on?0x9E7BB9:0xCF8490,.9),.55,NO);
+    face.fillColor=PSVideoColor(on?0x20112F:0x250F19,1).CGColor;
+    PSFXShape(fx,@"v.wide.detail",PSVideoWideArmorFacePath(on),PSVideoColor(on?0xB795CB:0xCA8790,.9),.48,NO);
+    PSFXShape(fx,@"v.wide.eyes",PSVideoWideArmorEyesPath(on),PSVideoColor(on?0xD7A4EF:0xF5E581,1),0,YES);
+}
+
 static inline void PSBuildVideoTrackScene(CALayer *fx, NSString *kind, BOOL on) {
     UIColor *white=PSColor(.97,.97,1), *cyan=PSColor(.54,.96,1), *pink=PSColor(1,.52,.76);
-    if ([kind isEqualToString:@"video.armor"]) {
-        UIColor *energy=on ? PSColor(.81,.48,1) : PSColor(1,.24,.12);
-        UIBezierPath *mask=[UIBezierPath bezierPath];
-        const CGPoint points[]={{14,6},{20,3},{25.5,8},{31,3},{37,6},{34,22},{25.5,28},{17,22}};
-        for (NSUInteger i=0;i<8;i++) { if (!i) [mask moveToPoint:points[i]]; else [mask addLineToPoint:points[i]]; }
-        [mask closePath]; [mask moveToPoint:CGPointMake(18,12)]; [mask addLineToPoint:CGPointMake(23,14)];
-        [mask moveToPoint:CGPointMake(33,12)]; [mask addLineToPoint:CGPointMake(28,14)];
-        [mask moveToPoint:CGPointMake(22,21)]; [mask addLineToPoint:CGPointMake(25.5,23)]; [mask addLineToPoint:CGPointMake(29,21)];
-        PSFXShape(fx,@"v.mask",mask,energy,1.05,NO);
+    if ([kind isEqualToString:@"video.flow"]) {
+        // Three state-directed round trails, sharing the static artwork paths.
+        // The halo belongs to the thumb image; no second halo or particles.
         for (NSUInteger i=0;i<3;i++) {
-            UIBezierPath *rib=[UIBezierPath bezierPath]; CGFloat x=9+i*16.0;
-            [rib moveToPoint:CGPointMake(x,3)];
-            [rib addCurveToPoint:CGPointMake(x,29) controlPoint1:CGPointMake(x-6,11) controlPoint2:CGPointMake(x-6,22)];
-            CAShapeLayer *s=PSFXShape(fx,[NSString stringWithFormat:@"v.rib.%lu",(unsigned long)i],rib,energy,1.3,NO);
-            s.lineDashPattern=@[@6,@7];
+            CGFloat alpha=i==0 ? .34 : (i==1 ? .64 : .96);
+            PSFXShape(fx,[NSString stringWithFormat:@"v.flow.%lu",(unsigned long)i],
+                PSVideoFlowLinePath(i,on),[UIColor.whiteColor colorWithAlphaComponent:alpha],2.6,NO);
         }
-        for (NSUInteger i=0;i<2;i++) {
-            CAShapeLayer *s=PSFXShape(fx,[NSString stringWithFormat:@"v.energy.%lu",(unsigned long)i],PSVWavePath(i,NO),
-                                     on ? pink : PSColor(1,.71,.23),1.1,NO); s.lineDashPattern=@[@9,@8];
-        }
+    } else if ([kind isEqualToString:@"video.armor"]) {
+        PSBuildWideArmorScene(fx,on);
     } else if ([kind isEqualToString:@"video.birds"]) {
         for (NSUInteger i=0;i<3;i++) {
             NSString *role=[NSString stringWithFormat:@"v.bird.%@.%lu",on ? @"raven" : @"dove",(unsigned long)i];
@@ -202,11 +225,11 @@ static inline void PSBuildVideoTrackScene(CALayer *fx, NSString *kind, BOOL on) 
 
 static inline CALayer *PSCreateTrackEffects(NSString *theme, BOOL on) {
     NSString *kind=PSTrackMotionKind(theme); if (!kind) return nil;
-    CALayer *fx=[CALayer layer]; fx.frame=CGRectMake(0,0,51,31);
+    CALayer *fx=[CALayer layer]; fx.frame=(CGRect){CGPointZero,PSTrackSizeForTheme(theme)};
     fx.name=[@"PengSwitch.TrackFX." stringByAppendingString:kind];
     fx.cornerRadius=15.5; fx.masksToBounds=YES; fx.opacity=on ? .92 : .40;
     if ([kind hasPrefix:@"video."]) {
-        fx.opacity=on ? .92 : .60;
+        fx.opacity=PSKeepsCustomAppearance(theme) ? 1 : (on ? .92 : .60);
         PSBuildVideoTrackScene(fx,kind,on); return fx;
     }
     UIColor *red=PSColor(1,.20,.26), *light=PSColor(1,.66,.57);
@@ -305,7 +328,34 @@ static inline void PSAnimateVideoTrackEffects(CALayer *fx, NSString *kind, CGFlo
         CAShapeLayer *shape=(CAShapeLayer *)child; NSString *role=shape.name;
         NSUInteger i=[[role componentsSeparatedByString:@"."].lastObject integerValue];
         CGFloat phase=(ordinal++%8)/8.0; CAAnimation *a=nil; NSString *key=nil;
-        if ([role hasPrefix:@"v.bird."]) {
+        if ([role hasPrefix:@"v.flow."]) {
+            // Two keys per line (six total), staggered length and visibility.
+            // A fixed endpoint topology and bounded strokeEnd never escape 51pt.
+            phase=i*.17;
+            CAKeyframeAnimation *length=PSVFrames(@"strokeEnd",@[@.28,@1,@1,@.45,@.28]);
+            length.keyTimes=@[@0,@.32,@.56,@.85,@1];
+            PSVLoop(shape,length,@"ps.track.video.flow.length",speed,phase);
+            CAKeyframeAnimation *fade=PSVFrames(@"opacity",@[@.25,@1,@1,@.18,@.25]);
+            fade.keyTimes=@[@0,@.24,@.60,@.88,@1];
+            PSVLoop(shape,fade,@"ps.track.video.flow.fade",speed,phase);
+            continue;
+        } else if ([role hasPrefix:@"v.wide."]) {
+            if ([role hasPrefix:@"v.wide.band."]) {
+                phase=0; // Both edges of the same ribbon share its deformation.
+                UIBezierPath *p=PSVWideArmorFlowPath(NO), *q=PSVWideArmorFlowPath(YES);
+                a=PSVFrames(@"path",@[(__bridge id)p.CGPath,(__bridge id)q.CGPath,(__bridge id)p.CGPath]);
+                key=@"ps.track.video.wide.band";
+            } else if ([role isEqualToString:@"v.wide.filament"]) {
+                a=PSVBasic(@"lineDashPhase",@0,@(-20)); key=@"ps.track.video.wide.filament";
+                PSVLoop(shape,PSVFrames(@"transform.translation.y",@[@(-.8),@1.2,@(-.8)]),
+                        @"ps.track.video.wide.rain",speed,phase);
+            } else {
+                // Face, eyes and ribs move together, rather than scanning away
+                // the foreground silhouette or leaving a static double image.
+                phase=0; a=PSVFrames(@"transform.translation.y",@[@0,@(-.55),@0,@.35,@0]);
+                key=@"ps.track.video.wide.armor";
+            }
+        } else if ([role hasPrefix:@"v.bird."]) {
             BOOL dove=[role containsString:@".dove."];
             UIBezierPath *down=PSVPlaced(PSVBirdPath(NO,dove),9+i*15.0,9+(i%2)*10.0,.65);
             UIBezierPath *up=PSVPlaced(PSVBirdPath(YES,dove),9+i*15.0,9+(i%2)*10.0,.65);
@@ -444,6 +494,8 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
 @property(nonatomic,strong) NSArray<CALayer *> *thumbs;
 @property(nonatomic,strong) NSMutableArray *trackImages;
 @property(nonatomic,strong) NSMutableArray *thumbImages;
+// Cached only at loadState:, never generated by layout/animation callbacks.
+@property(nonatomic,strong) NSMutableArray *neutralBaseImages;
 // NSNull for absent state roots/keys; provenance is recorded at decode time.
 @property(nonatomic,strong) NSMutableArray *trackEffects;
 @property(nonatomic,strong) NSMutableArray *trackEffectKeys;
@@ -500,6 +552,7 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
         _tracks=[tracks copy]; _thumbs=[thumbs copy];
         _trackImages=[NSMutableArray arrayWithObjects:NSNull.null,NSNull.null,nil];
         _thumbImages=[NSMutableArray arrayWithObjects:NSNull.null,NSNull.null,nil];
+        _neutralBaseImages=[NSMutableArray arrayWithObjects:NSNull.null,NSNull.null,nil];
         _trackEffects=[NSMutableArray arrayWithObjects:NSNull.null,NSNull.null,nil];
         _trackEffectKeys=[NSMutableArray arrayWithObjects:NSNull.null,NSNull.null,nil];
         _trackCustomOrigins=[NSMutableArray arrayWithObjects:@NO,@NO,nil];
@@ -517,6 +570,17 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
         self.trackImages[index]=image ?: (id)NSNull.null;
         UIImage *first=image.images.firstObject ?: image;
         self.tracks[index].contents=first.CGImage ? (__bridge id)first.CGImage : nil;
+        NSString *theme=PSSelectedTheme(self.preferences);
+        if (PSKeepsCustomAppearance(theme) && !customOrigin) {
+            NSString *key=[NSString stringWithFormat:@"vector:%@:base:%d",theme,on];
+            UIImage *base=[PSImageCache() objectForKey:key];
+            if (!base) {
+                base=PSUsesWideTrack(theme) ? PSVideoWideArmorBaseImage(on) : PSVideoFlowBaseImage(on);
+                CGSize size=PSTrackSizeForTheme(theme);
+                if (base) [PSImageCache() setObject:base forKey:key cost:(NSUInteger)(size.width*size.height*16)];
+            }
+            self.neutralBaseImages[index]=base ?: (id)NSNull.null;
+        }
     }
     if (self.thumbImages[index]==NSNull.null) {
         UIImage *image=PSResolvedImage(self.preferences,on,YES);
@@ -547,8 +611,14 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
 - (void)clearTrackEffectsForState:(NSUInteger)index {
     id value=self.trackEffects[index]; if (value==NSNull.null) return;
     CALayer *fx=value;
-    // Model contents are the unmodified static image; removing the subtree cannot
-    // leave a half-scanned armor edge, translated ember, or frozen energy frame.
+    // Wide running mode uses a neutral base. Restore the complete cached static
+    // image in this same transaction before discarding its moving foreground.
+    if (self.neutralBaseImages[index]!=NSNull.null) {
+        id value=self.trackImages[index];
+        UIImage *image=[value isKindOfClass:UIImage.class] ? value : nil;
+        UIImage *first=image.images.firstObject ?: image;
+        self.tracks[index].contents=first.CGImage ? (__bridge id)first.CGImage : nil;
+    }
     for (CALayer *child in fx.sublayers) [child removeAllAnimations];
     [fx removeAllAnimations]; [fx removeFromSuperlayer];
     self.trackEffects[index]=NSNull.null; self.trackEffectKeys[index]=NSNull.null;
@@ -567,7 +637,12 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
     // do NOT reset this key or recreate a live layer/CAAnimation.
     if ([self.trackEffectKeys[index] isEqual:key] && self.trackEffects[index]!=NSNull.null) return;
     [self clearTrackEffectsForState:index];
+    // Never layer moving armor over its already-complete static foreground.
+    // If the neutral base is unavailable, prefer the full static fallback.
+    UIImage *base=[self.neutralBaseImages[index] isKindOfClass:UIImage.class] ? self.neutralBaseImages[index] : nil;
+    if (PSKeepsCustomAppearance(theme) && !base.CGImage) return;
     CALayer *fx=PSCreateTrackEffects(theme,index==1); if (!fx) return;
+    if (PSKeepsCustomAppearance(theme)) self.tracks[index].contents=(__bridge id)base.CGImage;
     self.trackEffects[index]=fx; self.trackEffectKeys[index]=key;
     [self.tracks[index] addSublayer:fx];
     PSAnimateTrackEffects(fx,kind,speed);
@@ -614,6 +689,7 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
     [self.thumbs[hidden] removeAnimationForKey:@"ps.frames"];
     self.tracks[hidden].contents=nil; self.thumbs[hidden].contents=nil;
     self.trackImages[hidden]=NSNull.null; self.thumbImages[hidden]=NSNull.null;
+    self.neutralBaseImages[hidden]=NSNull.null;
 }
 
 - (void)settle {
@@ -621,7 +697,7 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
     self.transitionSerial++; self.transitioning=NO;
     [self.thumb removeAnimationForKey:@"ps.position"];
     BOOL right=self.lastOn != self.lastRTL;
-    self.thumb.position=CGPointMake(right ? 35.5 : 15.5,15.5);
+    self.thumb.position=CGPointMake(right ? self.root.bounds.size.width-15.5 : 15.5,15.5);
     for (NSUInteger i=0;i<2;i++) {
         [self.tracks[i] removeAnimationForKey:@"ps.fade"];
         [self.thumbs[i] removeAnimationForKey:@"ps.fade"];
@@ -662,13 +738,19 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
         id value=prefs[slot]; [keys addObject:PSValidAssetName(value) ? value : @""];
     }
     BOOL imagesChanged=![self.imageKeys isEqualToArray:keys];
+    BOOL wide=PSUsesWideTrack(PSSelectedTheme(prefs));
+    BOOL wasWide=PSUsesWideTrack(PSSelectedTheme(self.preferences));
+    BOOL keepCustom=PSKeepsCustomAppearance(PSSelectedTheme(prefs));
+    BOOL wasCustom=PSKeepsCustomAppearance(PSSelectedTheme(self.preferences));
+    BOOL customReload=imagesChanged && (keepCustom || wasCustom);
+    CGSize designSize=PSTrackSizeForTheme(PSSelectedTheme(prefs));
     BOOL reconfigured=!self.configured || ![self.preferences isEqualToDictionary:prefs];
     BOOL reduced=UIAccessibilityIsReduceMotionEnabled();
     BOOL onChanged=self.configured && self.lastOn!=on;
-    BOOL geometryChanged=!CGRectEqualToRect(self.lastBounds,bounds) || self.lastRTL!=rtl;
-    BOOL canAnimate=animated && onChanged && !reconfigured && !geometryChanged &&
+    BOOL geometryChanged=!CGRectEqualToRect(self.lastBounds,bounds) || self.lastRTL!=rtl || wide!=wasWide;
+    BOOL canAnimate=animated && onChanged && !reconfigured && !geometryChanged && !customReload &&
         self.lastActive && active && self.lastEnabled && enabled && !reduced;
-    BOOL mustSettle=!self.configured || reconfigured || geometryChanged ||
+    BOOL mustSettle=!self.configured || reconfigured || geometryChanged || customReload ||
         !active || !enabled || reduced || !self.lastActive || !self.lastEnabled ||
         (onChanged && !canAnimate);
 
@@ -682,15 +764,35 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
             [self.thumbs[i] removeAnimationForKey:@"ps.frames"];
             self.tracks[i].contents=nil; self.thumbs[i].contents=nil;
             self.trackImages[i]=NSNull.null; self.thumbImages[i]=NSNull.null;
+            self.neutralBaseImages[i]=NSNull.null;
         }
     }
     self.lastOn=on; self.lastRTL=rtl; self.lastBounds=bounds;
     self.lastEnabled=enabled; self.lastActive=active; self.reducedMotion=reduced;
-    self.root.bounds=CGRectMake(0,0,51,31);
-    CGFloat scale=MIN(bounds.size.width/51.0,bounds.size.height/31.0);
+    self.root.bounds=(CGRect){CGPointZero,designSize};
+    // Height-based scaling preserves all 64 design points. Trailing alignment
+    // extends LEFT by 13 native points in LTR, RIGHT in RTL at 31pt height.
+    // This is decoration only: hit testing/constraints/native bounds stay 51pt.
+    CGFloat scale=wide ? bounds.size.height/31.0 : MIN(bounds.size.width/51.0,bounds.size.height/31.0);
     self.root.transform=CATransform3DMakeScale(scale,scale,1);
-    self.root.position=CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds));
-    self.root.opacity=enabled ? 1 : .45;
+    CGFloat centerX=wide ? (rtl ? CGRectGetMinX(bounds)+designSize.width*scale/2.0 :
+                                  CGRectGetMaxX(bounds)-designSize.width*scale/2.0) : CGRectGetMidX(bounds);
+    self.root.position=CGPointMake(centerX,CGRectGetMidY(bounds));
+    self.track.frame=self.root.bounds;
+    for (CALayer *layer in self.tracks) {
+        // Bounds/position remain well-defined even when RTL mirrors built-in art.
+        layer.bounds=self.track.bounds;
+        layer.position=CGPointMake(designSize.width/2.0,designSize.height/2.0);
+    }
+    // Own opaque capsule is BELOW all fading/transparent art and breathing FX.
+    // Never dim the cover itself: .45 root opacity would reveal native green or
+    // white during disabled/tracking states. No opaque rectangle outside it.
+    self.root.backgroundColor=keepCustom ?
+        [PSVideoThemePalette(PSSelectedTheme(prefs),on).firstObject colorWithAlphaComponent:1].CGColor : NULL;
+    self.root.cornerRadius=keepCustom ? 15.5 : 0;
+    self.root.opacity=keepCustom ? 1 : (enabled ? 1 : .45);
+    self.track.opacity=(keepCustom && !enabled) ? .45 : 1;
+    self.thumb.opacity=(keepCustom && !enabled) ? .45 : 1;
     // Decoration only: native centers/track and nominal 27 pt thumb/spin stay fixed.
     // Each state owns its circle, so outgoing/incoming art keeps its own size while
     // crossfading under the shared rotation. No common 27 pt mask clips large art.
@@ -704,6 +806,12 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
         layer.cornerRadius=thumbSide/2.0;
     }
     [self loadState:on];
+    for (NSUInteger i=0;i<2;i++) {
+        // Mirror only built-in 09/17 foreground + base together. User-supplied
+        // track images keep their original orientation, including text/logos.
+        BOOL mirror=keepCustom && rtl && ![self.trackCustomOrigins[i] boolValue];
+        self.tracks[i].transform=mirror ? CATransform3DMakeScale(-1,1,1) : CATransform3DIdentity;
+    }
 
     if (canAnimate) {
         // Capture presentation BEFORE replacing explicit animations. On rapid
@@ -717,7 +825,7 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
         }
         self.transitionSerial++; self.transitioning=YES;
         [self.thumb removeAnimationForKey:@"ps.position"];
-        CGPoint to=CGPointMake((on!=rtl) ? 35.5 : 15.5,15.5);
+        CGPoint to=CGPointMake((on!=rtl) ? self.root.bounds.size.width-15.5 : 15.5,15.5);
         self.thumb.position=to;
         CABasicAnimation *move=[CABasicAnimation animationWithKeyPath:@"position"];
         move.fromValue=[NSValue valueWithCGPoint:from]; move.toValue=[NSValue valueWithCGPoint:to];
@@ -759,13 +867,17 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
     [super setHidden:hidden];
     if (!hidden || !self.trackEffectsOwner) return;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    [self.trackEffectsOwner clearTrackEffects];
+    if (PSKeepsCustomAppearance(PSSelectedTheme(self.trackEffectsOwner.preferences)))
+        [self.trackEffectsOwner stop];
+    else [self.trackEffectsOwner clearTrackEffects];
     [CATransaction commit];
 }
 - (void)removeFromSuperlayer {
     if (self.trackEffectsOwner) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
-        [self.trackEffectsOwner clearTrackEffects];
+        if (PSKeepsCustomAppearance(PSSelectedTheme(self.trackEffectsOwner.preferences)))
+            [self.trackEffectsOwner stop];
+        else [self.trackEffectsOwner clearTrackEffects];
         [CATransaction commit];
     }
     [super removeFromSuperlayer];

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Source contract regression checks; NOT a substitute for real-device tests."""
 import argparse, pathlib, plistlib, re
-from verify_features022 import (SCHEMES, SOURCE_ICON, REAL_USER_PATHS, variant_contract,
-                                verify_entry, verify_profile, verify as verify_features022)
+from verify_features023 import (SCHEMES, SOURCE_ICON, REAL_USER_PATHS, DESCRIPTION, VALIDATION_SCOPE, variant_contract,
+                                verify_entry, verify_profile, verify as verify_features023)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--scheme', choices=SCHEMES, default='rootless')
 args = parser.parse_args()
@@ -18,12 +18,15 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.2'
-assert info['CFBundleVersion'] == '5'
+assert info['CFBundleShortVersionString'] == '0.2.3'
+assert info['CFBundleVersion'] == '6'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
 verify_entry(entry, scheme)
 assert (root/'prefs/generate_icon.py').is_file(), 'Original Settings icon source generator'
+video_header = root / 'PSVideoThemes.h'
+assert video_header.is_file() and not video_header.is_symlink(), 'Required new artwork source header'
+video_header.read_text(encoding='utf-8', errors='strict')
 items = plist('prefs/Root.plist')['items']
 assert not any(x.get('cell') == 'PSLinkCell' for x in items), 'No secondary menu'
 prefs = (root / 'prefs/PSPrefs.m').read_text()
@@ -84,10 +87,10 @@ assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.2' in control and ('Architecture: ' + contract['architecture']) in control
+assert 'Version: 0.2.3' in control and ('Architecture: ' + contract['architecture']) in control
 assert len([x for x in control if x.startswith('Architecture:')]) == 1, 'One native scheme-specific package architecture'
 assert 'Author: 鹏gg' in control
-assert any(x.startswith('Description: 可自定义全局开关的动态效果，支持19款内置主题、图片/GIF和ON/OFF独立拇指大小调节。') for x in control), 'Chinese package description'
+assert any(x.startswith('Description: ' + DESCRIPTION) for x in control), 'Chinese package description'
 filt = plist('PengSwitch.plist')
 assert filt['Filter']['Bundles'] == ['com.apple.UIKit']
 for name in ['Makefile', 'prefs/Makefile']:
@@ -98,6 +101,13 @@ for name in ['Makefile', 'prefs/Makefile']:
                    '$(error THEOS_PACKAGE_SCHEME must be exactly rootless or roothide)']:
         assert marker in makefile, (name, marker)
     assert not re.search(r'^\s*THEOS_PACKAGE_SCHEME\s*:?=\s*\S', makefile, re.M), (name, 'Do not override inherited scheme')
+    if name == 'Makefile':
+        frameworks = {'PengSwitch_FRAMEWORKS': 'UIKit Foundation QuartzCore ImageIO'}
+    else:
+        frameworks = {'PengSwitchPrefs_FRAMEWORKS': 'UIKit Foundation Photos PhotosUI UniformTypeIdentifiers ImageIO QuartzCore',
+                      'PengSwitchPrefs_PRIVATE_FRAMEWORKS': 'Preferences'}
+    for key, value in frameworks.items():
+        assert re.findall(r'^' + re.escape(key) + r'\s*=\s*([^\n]+)', makefile, re.M) == [value], 'No new frameworks/private APIs'
 assert 'firmware (>= 15.0)' in '\n'.join(control)
 assert 'com.opa334.libsandy (>= 1.1.6-4)' in '\n'.join(control)
 profile = plist('layout/Library/libSandy/PengSwitch_ReadOnly.plist')
@@ -128,5 +138,5 @@ for variant, filename in [('rootless', 'libsandy.tbd'), ('roothide', 'libsandy-r
     assert interface == expected, ('Exact scheme-specific link-only interface', filename)
 icons = [x for x in control if x.startswith('Icon:')]
 assert icons == ([] if scheme == 'roothide' else ['Icon: ' + SOURCE_ICON]), 'Source Icon: rootless file fallback, RootHide absent'
-verify_features022(root)
-print(f'PASS: 0.2.2 {scheme} prepared source, native dual-architecture target iOS15/SDK16.5, exact profile/interface/entry contracts; static only, no UIKit/device or native-build claim.')
+verify_features023(root)
+print(f'PASS ({VALIDATION_SCOPE}): 0.2.3 {scheme} prepared source, native dual-architecture target iOS15/SDK16.5, exact profile/interface/entry contracts; static only, no UIKit/device or native-build claim.')

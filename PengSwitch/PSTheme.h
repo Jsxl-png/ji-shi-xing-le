@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 #include <math.h>
 
 #import "PSGlobalAccess.h"
@@ -444,6 +445,73 @@ static inline NSCache<NSString *, UIImage *> *PSImageCache(void) {
 }
 static inline void PSClearImageCache(void) { [PSImageCache() removeAllObjects]; }
 
+// Shared import/runtime limits are based on ImageIO's actual content type, never a suffix.
+static const NSUInteger PSAssetStaticMaxBytes = 16 * 1024 * 1024;
+static const NSUInteger PSAssetGIFMaxBytes = 35 * 1024 * 1024;
+static const size_t PSAssetDecodedMaxBytes = 12 * 1024 * 1024;
+static inline BOOL PSAssetIsHEIF(CFStringRef type) {
+    return type && (CFEqual(type,CFSTR("public.heic")) || CFEqual(type,CFSTR("public.heif")));
+}
+static inline NSUInteger PSAssetByteLimit(CFStringRef type, BOOL allowHEIF) {
+    if (!type) return 0;
+    if (CFEqual(type,CFSTR("com.compuserve.gif"))) return PSAssetGIFMaxBytes;
+    if (CFEqual(type,CFSTR("public.png")) || CFEqual(type,CFSTR("public.jpeg")) || (allowHEIF && PSAssetIsHEIF(type))) return PSAssetStaticMaxBytes;
+    return 0;
+}
+static inline BOOL PSAssetFileUnchanged(const struct stat *a, const struct stat *b) {
+    return S_ISREG(b->st_mode) && a->st_dev==b->st_dev && a->st_ino==b->st_ino && a->st_size==b->st_size &&
+        a->st_mtimespec.tv_sec==b->st_mtimespec.tv_sec && a->st_mtimespec.tv_nsec==b->st_mtimespec.tv_nsec &&
+        a->st_ctimespec.tv_sec==b->st_ctimespec.tv_sec && a->st_ctimespec.tv_nsec==b->st_ctimespec.tv_nsec;
+}
+// Snapshot one already-open regular file. Detect growth, truncation and replacement;
+// store/allocate at most 35MiB, with one extra EOF probe to detect a grown file.
+static inline NSData *PSReadBoundedAssetFD(int fd) {
+    struct stat before, after;
+    if (fstat(fd,&before) || !S_ISREG(before.st_mode) || before.st_size<=0 || before.st_size>(off_t)PSAssetGIFMaxBytes) return nil;
+    NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)before.st_size];
+    size_t offset=0;
+    while (offset<data.length) {
+        ssize_t n=read(fd,(uint8_t *)data.mutableBytes+offset,data.length-offset);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return nil;
+        offset+=(size_t)n;
+    }
+    uint8_t extra; ssize_t n;
+    do { n=read(fd,&extra,1); } while (n<0 && errno==EINTR);
+    if (n!=0 || fstat(fd,&after) || !PSAssetFileUnchanged(&before,&after)) return nil;
+    return data;
+}
+// ALL metadata is checked before ANY thumbnail decode (including HEIC conversion).
+static inline BOOL PSAssetMetadataOK(CGImageSourceRef source, NSUInteger length, BOOL allowHEIF) {
+    if (!source || CGImageSourceGetStatus(source)!=kCGImageStatusComplete) return NO;
+    CFStringRef type=CGImageSourceGetType(source);
+    NSUInteger limit=PSAssetByteLimit(type,allowHEIF);
+    size_t count=CGImageSourceGetCount(source);
+    if (!limit || !length || length>limit || !count || count>120 || (PSAssetIsHEIF(type) && count!=1)) return NO;
+    double total=0;
+    for (size_t i=0;i<count;i++) {
+        if (CGImageSourceGetStatusAtIndex(source,i)!=kCGImageStatusComplete) return NO;
+        id props=CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source,i,NULL));
+        if (![props isKindOfClass:NSDictionary.class]) return NO;
+        id width=props[(id)kCGImagePropertyPixelWidth], height=props[(id)kCGImagePropertyPixelHeight];
+        if (![width isKindOfClass:NSNumber.class] || ![height isKindOfClass:NSNumber.class]) return NO;
+        double w=[width doubleValue], h=[height doubleValue];
+        if (!isfinite(w) || !isfinite(h) || w<1 || h<1 || w>4096 || h>4096 || floor(w)!=w || floor(h)!=h || w*h>16000000) return NO;
+        total+=w*h; if (total>96000000) return NO;
+        id gif=props[(id)kCGImagePropertyGIFDictionary];
+        if (gif && ![gif isKindOfClass:NSDictionary.class]) return NO;
+        id delay=gif[(id)kCGImagePropertyGIFUnclampedDelayTime] ?: gif[(id)kCGImagePropertyGIFDelayTime];
+        if (delay && ![delay isKindOfClass:NSNumber.class]) return NO;
+    }
+    return YES;
+}
+static inline BOOL PSAssetAccumulateDecoded(CGImageRef image, size_t edge, size_t *cost) {
+    if (!image || *cost>PSAssetDecodedMaxBytes) return NO;
+    size_t w=CGImageGetWidth(image), h=CGImageGetHeight(image), row=CGImageGetBytesPerRow(image);
+    if (!w || !h || w>edge || h>edge || !row || row>(PSAssetDecodedMaxBytes-*cost)/h) return NO;
+    *cost+=row*h; return YES;
+}
+
 // UUID.ext only. Files are opened relative to a verified directory, never via a
 // user-controlled path; O_NOFOLLOW and fstat reject symlinks and non-regular files.
 static inline BOOL PSValidAssetName(NSString *name) {
@@ -470,40 +538,14 @@ static inline UIImage *PSSafeImage(NSString *name) {
         fd=openat(dir,name.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
         if (fd<0 && PSReadWasDenied(errno)) { close(dir); return nil; }
     }
-    NSData *data=nil;
-    struct stat st;
-    if (fd>=0 && fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=16*1024*1024) {
-        NSMutableData *buffer=[NSMutableData dataWithLength:(NSUInteger)st.st_size];
-        size_t offset=0;
-        while (offset<buffer.length) {
-            ssize_t n=read(fd,(uint8_t *)buffer.mutableBytes+offset,buffer.length-offset);
-            if (n<0 && errno==EINTR) continue;
-            if (n<=0) break;
-            offset+=(size_t)n;
-        }
-        if (offset==buffer.length) data=buffer;
-    }
+    NSData *data=fd>=0 ? PSReadBoundedAssetFD(fd) : nil;
     if (fd>=0) close(fd); close(dir);
     CGImageSourceRef source=data ? CGImageSourceCreateWithData((__bridge CFDataRef)data,(__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO}) : NULL;
     UIImage *result=nil; NSUInteger cost=0;
     if (source) {
         size_t count=CGImageSourceGetCount(source);
-        CFStringRef type=CGImageSourceGetType(source);
-        BOOL goodType=type && (CFEqual(type,CFSTR("public.png")) || CFEqual(type,CFSTR("public.jpeg")) || CFEqual(type,CFSTR("com.compuserve.gif")));
-        // Inspect every original frame BEFORE asking ImageIO to decode a thumbnail.
-        // Metadata is untrusted: no coercion of strings, NaN, fractions or containers.
-        BOOL metadataOK=goodType && count>0 && count<=120;
-        double totalPixels=0;
-        for (size_t i=0; metadataOK && i<count; i++) {
-            id props=CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source,i,NULL));
-            if (![props isKindOfClass:NSDictionary.class]) { metadataOK=NO; break; }
-            id width=props[(id)kCGImagePropertyPixelWidth], height=props[(id)kCGImagePropertyPixelHeight];
-            if (![width isKindOfClass:NSNumber.class] || ![height isKindOfClass:NSNumber.class]) { metadataOK=NO; break; }
-            double w=[width doubleValue], h=[height doubleValue];
-            if (!isfinite(w) || !isfinite(h) || w<1 || h<1 || w>4096 || h>4096 || floor(w)!=w || floor(h)!=h || w*h>16000000) { metadataOK=NO; break; }
-            totalPixels+=w*h;
-            if (totalPixels>96000000) metadataOK=NO;
-        }
+        // Shared content-type/byte/metadata gate runs before any runtime decode.
+        BOOL metadataOK=PSAssetMetadataOK(source,data.length,NO);
         // Reject rather than silently truncating oversized animations.
         if (metadataOK) {
             NSMutableArray<UIImage *> *frames=[NSMutableArray arrayWithCapacity:count];
@@ -513,9 +555,9 @@ static inline UIImage *PSSafeImage(NSString *name) {
             for (size_t i=0;i<count;i++) {
                 CGImageRef cg=CGImageSourceCreateThumbnailAtIndex(source,i,(__bridge CFDictionaryRef)options);
                 if (!cg) { good=NO; break; }
-                size_t bytes=CGImageGetBytesPerRow(cg)*CGImageGetHeight(cg);
-                if (bytes>12*1024*1024-cost) { CGImageRelease(cg); good=NO; break; }
-                cost+=bytes;
+                size_t decodedCost=cost;
+                if (!PSAssetAccumulateDecoded(cg,160,&decodedCost)) { CGImageRelease(cg); good=NO; break; }
+                cost=decodedCost;
                 [frames addObject:[UIImage imageWithCGImage:cg scale:2 orientation:UIImageOrientationUp]];
                 CGImageRelease(cg);
                 id props=CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source,i,NULL));

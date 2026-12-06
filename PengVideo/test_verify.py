@@ -95,6 +95,14 @@ class NativeNegativeTests(unittest.TestCase):
     def test_roothide_structural_fixture_only(self):
         rows=macho(universal(b=thin(2,dep='@loader_path/.jbroot/usr/lib/libroothide.dylib')),'roothide')
         self.assertEqual(rows[1]['cpu_subtype_raw'],0x80000002)
+    def test_rootless_pinned_theos_v2_rpaths(self):
+        for path in ('@loader_path/.jbroot/Library/Frameworks','@loader_path/.jbroot/usr/lib'):
+            rows=macho(universal(b=with_rpath(thin(2),path)),'rootless')
+            self.assertIn(path,rows[1]['rpaths'])
+    def test_rootless_rejects_nonstandard_jbroot_rpaths(self):
+        for path in ('@rpath/.jbroot/usr/lib','@loader_path/.jbroot/usr/lib/other','@loader_path/.jbroot/usr/lib/libroothide.dylib'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError,'unapproved RootHide rpath'):
+                macho(universal(b=with_rpath(thin(2),path)),'rootless')
     def test_unknown_scheme_rejected(self):
         with self.assertRaisesRegex(ValueError,'unsupported native scheme'): macho(universal(),'rootful')
     def test_unterminated_load_string_rejected(self):

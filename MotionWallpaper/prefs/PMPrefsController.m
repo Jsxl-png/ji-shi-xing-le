@@ -22,6 +22,36 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     sheet.popoverPresentationController.sourceRect = [table rectForRowAtIndexPath:index];
 }
 
+static NSError *PMUIError(NSString *message) {
+    return [NSError errorWithDomain:@"com.penggg.motionwallpaper.preferences" code:3
+                          userInfo:@{NSLocalizedDescriptionKey:message}];
+}
+static BOOL PMCanPresentFeedback(UIViewController *controller) {
+    if (!controller.isViewLoaded || !controller.view.window || controller.presentedViewController ||
+        controller.isBeingDismissed || controller.isBeingPresented || controller.transitionCoordinator) return NO;
+    UIViewController *host = controller;
+    while (host.parentViewController && ![host.parentViewController isKindOfClass:UINavigationController.class])
+        host = host.parentViewController;
+    UINavigationController *navigation = host.navigationController;
+    if (navigation && (navigation.topViewController != host || navigation.presentedViewController || navigation.transitionCoordinator)) return NO;
+    return !host.presentedViewController && !host.isBeingDismissed && !host.isBeingPresented && !host.transitionCoordinator;
+}
+@class PMSettingsTable;
+@interface PMImportResults : NSObject
+@property(nonatomic,strong) NSMutableArray<NSString *> *messages;
+@property(nonatomic,weak) PMSettingsTable *settingsHost;
+@end
+@implementation PMImportResults
+- (instancetype)init { if ((self = [super init])) _messages = [NSMutableArray array]; return self; }
+@end
+static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *controller) {
+    if (!results.messages.count || !PMCanPresentFeedback(controller)) return NO;
+    NSString *message = [results.messages componentsJoinedByString:@"\n\n"];
+    [results.messages removeAllObjects];
+    PMAlert(controller,message);
+    return YES;
+}
+
 @interface PMPreviewController : AVPlayerViewController
 @property(nonatomic,strong) AVPlayerItem *watchedItem;
 @end
@@ -56,13 +86,21 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
 @property(nonatomic,copy) NSArray<NSDictionary *> *entries;
 @property(nonatomic,copy) NSDictionary *values;
 @property(nonatomic) BOOL busy;
+@property(nonatomic,strong) NSError *readError;
+@property(nonatomic) BOOL readErrorNeedsAlert;
+@property(nonatomic,strong) PMImportResults *importResults;
 @property(nonatomic,weak) UINavigationController *presentationNavigation;
 - (instancetype)initWithScene:(NSString *)scene;
+- (void)presentPendingFeedback;
 @end
 
 @interface PMSettingsTable : UITableViewController
 @property(nonatomic,copy) NSDictionary *values;
 @property(nonatomic,strong) NSError *readError;
+@property(nonatomic) BOOL readErrorNeedsAlert;
+@property(nonatomic,strong) PMImportResults *importResults;
+- (void)reloadValues;
+- (void)presentPendingFeedback;
 @end
 @implementation PMPrefsController
 - (void)viewDidLoad {
@@ -86,16 +124,36 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 52;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.importResults = [[PMImportResults alloc] init];
+    self.importResults.settingsHost = self;
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self reloadValues];
+}
+- (void)reloadValues {
     NSError *error = nil;
-    self.values = [PMStore read:&error] ?: PMDefaults(); self.readError = error;
+    NSDictionary *stored = [PMStore read:&error];
+    if (stored) self.values = stored;
+    else if (!self.values) self.values = PMDefaults();
+    self.readError = stored ? nil : (error ?: PMUIError(@"设置无法读取，请重新打开此页重试。"));
+    self.readErrorNeedsAlert = self.readError != nil;
     [self.tableView reloadData];
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (self.readError) { PMAlert(self,self.readError.localizedDescription); self.readError = nil; }
+    id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator ?: self.navigationController.transitionCoordinator;
+    if (transition) [transition animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+        [self presentPendingFeedback];
+    }];
+    [self presentPendingFeedback];
+}
+- (void)presentPendingFeedback {
+    if (PMPresentImportResults(self.importResults,self)) return;
+    if (self.readErrorNeedsAlert && PMCanPresentFeedback(self)) {
+        self.readErrorNeedsAlert = NO;
+        PMAlert(self,self.readError.localizedDescription);
+    }
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { (void)tableView; return 7; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { (void)tableView; return section == 0 ? 1 : 4; }
@@ -104,9 +162,10 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
+    if (section == 0 && self.readError) return @"设置暂时无法读取：保留上次显示，不代表已关闭。请返回后重新打开此页重试；未确认前暂停修改。";
     if (section == 0) return @"默认全部关闭且静音。关闭总开关立即停止播放，保留各场景配置。配置会自动保存，不需要重启设置。";
     if (section == 1) return @"消息、选项及清除背景是否呈现，取决于系统通知界面及运行时适配；开启设置不代表所有系统版本均支持。";
-    if (section == 6) return @"鹏gg · 0.1.0 build1\n独立插件，不读取或迁移其他插件的设置。仅选择所需视频即可，无需授予完整相册权限。播放声音可能影响其他音频。";
+    if (section == 6) return @"鹏gg · 0.1.1 build2\n独立插件，不读取或迁移其他插件的设置。仅选择所需视频即可，无需授予完整相册权限。播放声音可能影响其他音频。";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
@@ -120,6 +179,7 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
         NSString *key = !index.section ? @"Enabled" : PMKey(scene,index.row == 0 ? @"Enabled" : @"SoundEnabled");
         cell.textLabel.text = !index.section ? @"启用全局开关" : (index.row == 0 ? @"启用此背景" : @"播放声音");
         UISwitch *toggle = [[UISwitch alloc] init]; toggle.on = [self.values[key] boolValue];
+        toggle.enabled = self.readError == nil;
         toggle.accessibilityIdentifier = key; toggle.accessibilityLabel = cell.textLabel.text;
         [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
@@ -137,6 +197,7 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
         label.text = [NSString stringWithFormat:@"音量  %.0f%%",PMVolume(self.values,scene)*100];
         label.tag = 101;
         UISlider *slider = [[UISlider alloc] init]; slider.minimumValue = 0; slider.maximumValue = 1;
+        slider.enabled = self.readError == nil;
         slider.value = PMVolume(self.values,scene); slider.accessibilityIdentifier = PMKey(scene,@"Volume");
         slider.accessibilityLabel = [PMSceneTitle(scene) stringByAppendingString:@"音量"];
         slider.accessibilityValue = label.text;
@@ -155,10 +216,18 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     return cell;
 }
 - (BOOL)save:(NSString *)key value:(id)value {
+    if (self.readError) { [self.tableView reloadData]; return NO; }
     NSError *error = nil; BOOL ok = [PMStore write:@{key:value} error:&error];
-    self.values = [PMStore read:NULL] ?: PMDefaults();
-    if (!ok) { [self.tableView reloadData]; PMAlert(self,error.localizedDescription ?: @"设置保存失败。"); }
-    return ok;
+    NSError *readError = nil; NSDictionary *stored = ok ? [PMStore read:&readError] : nil;
+    if (ok && stored) {
+        self.values = stored; self.readError = nil; self.readErrorNeedsAlert = NO;
+    } else {
+        self.readError = error ?: readError ?: PMUIError(ok ? @"设置已保存，但回读失败；请重新打开设置确认。" : @"设置保存失败，请重新打开此页确认。" );
+        self.readErrorNeedsAlert = YES;
+        [self.tableView reloadData];
+        [self presentPendingFeedback];
+    }
+    return ok && stored != nil;
 }
 - (void)toggleChanged:(UISwitch *)toggle { [self save:toggle.accessibilityIdentifier value:@(toggle.on)]; }
 - (void)sliderChanged:(UISlider *)slider {
@@ -172,6 +241,9 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     [tableView deselectRowAtIndexPath:index animated:YES];
     if (index.section && index.row == 1) {
         PMLibraryController *library = [[PMLibraryController alloc] initWithScene:PMScenes()[index.section-1]];
+        library.importResults = self.importResults;
+        library.values = self.values;
+        library.entries = [PMStore library:self.values scene:library.scene];
         [self.navigationController pushViewController:library animated:YES];
     }
 }
@@ -190,17 +262,36 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated]; self.presentationNavigation = self.navigationController; [self reloadLibrary];
 }
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator ?: self.navigationController.transitionCoordinator;
+    if (transition) [transition animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+        [self presentPendingFeedback];
+    }];
+    [self presentPendingFeedback];
+}
+- (void)presentPendingFeedback {
+    if (PMPresentImportResults(self.importResults,self)) return;
+    if (self.readErrorNeedsAlert && PMCanPresentFeedback(self)) {
+        self.readErrorNeedsAlert = NO;
+        PMAlert(self,self.readError.localizedDescription);
+    }
+}
 - (void)reloadLibrary {
-    NSError *error = nil; self.values = [PMStore read:&error] ?: PMDefaults();
-    self.entries = [PMStore library:self.values scene:self.scene];
-    self.navigationItem.rightBarButtonItem.enabled = !self.busy && self.entries.count > 0;
+    NSError *error = nil; NSDictionary *stored = [PMStore read:&error];
+    if (stored) {
+        self.values = stored;
+        self.entries = [PMStore library:stored scene:self.scene];
+    }
+    self.readError = stored ? nil : (error ?: PMUIError(@"素材库设置无法读取，请返回后重新打开此页重试。"));
+    self.readErrorNeedsAlert = self.readError != nil;
+    self.navigationItem.rightBarButtonItem.enabled = !self.busy && !self.readError && self.entries.count > 0;
     [self.tableView reloadData];
-    if (error && self.view.window && !self.presentedViewController) PMAlert(self,error.localizedDescription);
 }
 - (void)setImportBusy:(BOOL)busy {
     self.busy = busy;
     self.navigationItem.prompt = busy ? @"正在复制并验证视频，请稍候…" : nil;
-    self.navigationItem.rightBarButtonItem.enabled = !busy && self.entries.count > 0;
+    self.navigationItem.rightBarButtonItem.enabled = !busy && !self.readError && self.entries.count > 0;
     [self.tableView reloadData];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { (void)tableView; return 3; }
@@ -212,6 +303,7 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
+    if (section == 0 && self.readError) return @"素材库暂时无法读取或保存：保留上次显示，并暂停导入、选择和删除。请返回后重新打开此页确认。";
     if (section == 0) return @"从相册或文件导入最大 1 GB 的视频；会复制到本插件专用目录。导入成功自动选中，不会自动打开任何开关。iCloud 文件可能需要先下载。";
     if (section == 1) return @"轻点视频可选择、预览或删除，也可左滑删除。删除只移除此场景的引用；其他场景仍在使用的视频不会从磁盘删除。预览遵循此场景的声音开关和音量。";
     return @"取消选择保留素材库和场景开关。清空素材库需点右上角垃圾桶并确认。";
@@ -224,7 +316,7 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     if (index.section == 0) {
         cell.textLabel.text = index.row == 0 ? @"从相册导入视频" : @"从文件导入视频";
         cell.imageView.image = [UIImage systemImageNamed:index.row == 0 ? @"photo.on.rectangle" : @"folder"];
-        cell.textLabel.textColor = self.busy ? UIColor.secondaryLabelColor : self.view.tintColor;
+        cell.textLabel.textColor = (self.busy || self.readError) ? UIColor.secondaryLabelColor : self.view.tintColor;
     } else if (index.section == 1) {
         if (!self.entries.count) {
             cell.textLabel.text = @"暂无视频"; cell.detailTextLabel.text = @"请先从相册或文件导入。";
@@ -239,11 +331,11 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
         cell.textLabel.text = @"取消选择当前视频";
         cell.textLabel.textColor = UIColor.systemRedColor;
     }
-    cell.userInteractionEnabled = !self.busy;
+    cell.userInteractionEnabled = !self.busy && !self.readError;
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index {
-    [tableView deselectRowAtIndexPath:index animated:YES]; if (self.busy) return;
+    [tableView deselectRowAtIndexPath:index animated:YES]; if (self.busy || self.readError) return;
     if (index.section == 0) { if (index.row == 0) [self choosePhotos]; else [self chooseFiles]; return; }
     if (index.section == 2) {
         NSError *error = nil;
@@ -266,18 +358,20 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     PMAnchorSheet(sheet,tableView,index); [self presentViewController:sheet animated:YES completion:nil];
 }
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)index {
-    (void)tableView; return !self.busy && index.section == 1 && self.entries.count > 0;
+    (void)tableView; return !self.busy && !self.readError && index.section == 1 && self.entries.count > 0;
 }
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)index {
     (void)tableView;
+    if (self.busy || self.readError) return;
     if (style == UITableViewCellEditingStyleDelete && index.row < (NSInteger)self.entries.count)
         [self confirmRemove:[NSSet setWithObject:self.entries[index.row][@"path"]] all:NO];
 }
 - (void)clearLibrary {
-    if (self.busy || !self.entries.count) return;
+    if (self.busy || self.readError || !self.entries.count) return;
     [self confirmRemove:[NSSet setWithArray:[self.entries valueForKey:@"path"]] all:YES];
 }
 - (void)confirmRemove:(NSSet<NSString *> *)paths all:(BOOL)all {
+    if (self.busy || self.readError) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:all ? @"清空此场景素材库？" : @"删除此视频？"
         message:@"此场景的当前选择也会被移除（如适用）。其他场景仍在引用的文件会保留。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -308,13 +402,13 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     [picker dismissViewControllerAnimated:YES completion:^{
         if (!results.count) return;
         NSItemProvider *provider = results.firstObject.itemProvider;
-        if (![provider hasItemConformingToTypeIdentifier:UTTypeMovie.identifier]) { PMAlert(self,@"选择的项目没有提供视频文件。"); return; }
+        if (![provider hasItemConformingToTypeIdentifier:UTTypeMovie.identifier]) { [self finishImport:PMUIError(@"选择的项目没有提供视频文件。")]; return; }
         [self setImportBusy:YES];
         [provider loadFileRepresentationForTypeIdentifier:UTTypeMovie.identifier completionHandler:^(NSURL *url, NSError *error) {
             // Provider URLs expire when this callback returns. Copy inside it, not later.
             if (!url || error) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self setImportBusy:NO]; PMAlert(self,error.localizedDescription ?: @"无法读取相册视频，请检查 iCloud 下载状态后重试。");
+                    [self finishImport:error ?: PMUIError(@"无法读取相册视频，请检查 iCloud 下载状态后重试。")];
                 }); return;
             }
             [PMStore importURL:url name:provider.suggestedName ?: url.lastPathComponent scene:self.scene completion:^(NSError *importError) {
@@ -329,9 +423,10 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
     [self presentViewController:picker animated:YES completion:nil];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    (void)controller; if (!urls.count) return;
+    if (!urls.count) return;
     NSURL *url = urls.firstObject;
     [self setImportBusy:YES];
+    [controller dismissViewControllerAnimated:YES completion:^{ [self presentPendingFeedback]; }];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         BOOL access = [url startAccessingSecurityScopedResource];
         NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
@@ -350,14 +445,15 @@ static void PMAnchorSheet(UIAlertController *sheet, UITableView *table, NSIndexP
 - (void)finishImport:(NSError *)error {
     NSCAssert(NSThread.isMainThread,@"Import completion must arrive on main");
     [self setImportBusy:NO]; [self reloadLibrary];
-    // Retain state and show the result even if the user navigated back during import.
-    UIViewController *visible = self.presentationNavigation.topViewController ?: self;
-    if (!visible.view.window || visible.presentedViewController) return;
-    for (UIViewController *child in visible.childViewControllers) if ([child isKindOfClass:PMSettingsTable.class]) {
-        PMSettingsTable *settings = (PMSettingsTable *)child;
-        settings.values = [PMStore read:NULL] ?: PMDefaults(); [settings.tableView reloadData];
-    }
-    if (error) PMAlert(visible,error.localizedDescription);
-    else PMAlert(visible,@"已导入并选中视频。全局、场景和声音开关保持原状。");
+    PMSettingsTable *settings = self.importResults.settingsHost;
+    [settings reloadValues];
+    // Store the result BEFORE checking visibility. The original settings host
+    // retains the same queue even if this library was popped during copying.
+    if (!self.importResults) self.importResults = [[PMImportResults alloc] init];
+    NSString *message = error.localizedDescription ?: self.readError.localizedDescription;
+    if (!message.length) message = @"已导入并选中视频。全局、场景和声音开关保持原状。";
+    [self.importResults.messages addObject:[NSString stringWithFormat:@"%@：%@",PMSceneTitle(self.scene),message]];
+    [self presentPendingFeedback];
+    [settings presentPendingFeedback];
 }
 @end

@@ -5,4 +5,8 @@
 - (void)showLockLibrary;
 - (void)showHomeLibrary;
 - (void)showControlLibrary;
+- (void)showNotificationLibrary;
+- (void)showNotificationOptionsLibrary;
+- (void)showNotificationClearLibrary;
+- (void)showSettingsLibrary;
 @end

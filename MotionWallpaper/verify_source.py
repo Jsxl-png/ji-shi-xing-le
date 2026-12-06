@@ -3,7 +3,7 @@
 import argparse, functools, hashlib, importlib.util, json, pathlib, plistlib, re, struct, zlib
 ROOT=pathlib.Path(__file__).resolve().parent
 SCENES=('notification','notificationOptions','notificationClear','lock','home','control')
-VERSION='0.1.0'; BUILD='1'; PACKAGE='com.penggg.motionwallpaper'
+VERSION='0.1.1'; BUILD='2'; PACKAGE='com.penggg.motionwallpaper'
 BUNDLE='PengMotionWallpaperPrefs'; TWEAK='PengMotionWallpaper'
 ARCHS={'rootless':'iphoneos-arm64','roothide':'iphoneos-arm64e'}
 LOADS={'rootless':'@rpath/libsandy.dylib','roothide':'@loader_path/.jbroot/usr/lib/libsandy.dylib'}
@@ -40,6 +40,10 @@ def check_info(info):
     for k,v in {'CFBundleIdentifier':PACKAGE+'.prefs','CFBundleExecutable':BUNDLE,'NSPrincipalClass':'PMPrefsController','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'MinimumOSVersion':'15.0','CFBundleIconFile':'icon.png'}.items():
         require(info.get(k)==v,'Info '+k)
     require(info.get('CFBundlePackageType')=='BNDL','Info bundle type')
+def check_shared_version(text):
+    for name,value in (('PM_VERSION',VERSION),('PM_BUILD',BUILD)):
+        values=re.findall(r'^\s*#define\s+'+name+r'\s+@"([^"\n]+)"\s*$',text,re.M)
+        require(values==[value],'shared '+name+' must match release metadata')
 def check_entry(obj):
     require(set(obj)=={'entry'},'PreferenceLoader root'); e=obj['entry']
     require(e=={'bundle':BUNDLE,'cell':'PSLinkCell','detail':'PMPrefsController','isController':True,'label':'鹏的动态壁纸','icon':'icon.png'},'exact PreferenceLoader relative icon/entry')
@@ -87,6 +91,7 @@ def check(root=ROOT,scheme='rootless'):
     require('PengMotionWallpaper_LIBRARIES = sandy' in make,'native sandy linkage')
     require('filter rootless roothide' in make and 'export THEOS_PACKAGE_SCHEME' in make,'native scheme guard')
     runtime=(p/'Tweak.xm').read_text(); shared=(p/'PMShared.h').read_text(); prefs=(p/'prefs/PMPrefsController.m').read_text()
+    check_shared_version(shared)
     require('libSandy_applyProfile' in runtime and 'PengMotionWallpaper_ReadOnly' in runtime,'runtime must consume libSandy profile')
     require('PMPrefsController' in prefs,'new root controller')
     for literal in ('com.penggg.motionwallpaper','/var/mobile/Library/PengMotionWallpaper','com.penggg.motionwallpaper/preferences.changed'):

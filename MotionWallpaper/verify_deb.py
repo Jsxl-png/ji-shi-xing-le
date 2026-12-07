@@ -171,7 +171,7 @@ def check(deb,scheme='rootless',store_icon=None,expected_tag=None,source_root=RO
             if m.isdir(): require(n in directories,'unexpected empty directory '+n)
             if m.isfile():
                 require(m.mode&0o7777==(0o755 if n in (tweak,bundle+'PengMotionWallpaperPrefs') else 0o644),'payload role permissions '+n)
-    return {'passed':True,'version':'0.1.3','build':'4','scheme':scheme,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'files':len(files),'binaries':reports,'icons':icons,'store_icon':store,'device_tested':False}
+    return {'passed':True,'version':'0.1.4','build':'5','scheme':scheme,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'files':len(files),'binaries':reports,'icons':icons,'store_icon':store,'device_tested':False}
 
 def verify_sandy_versions(data,scheme):
     from verify_source import LOADS

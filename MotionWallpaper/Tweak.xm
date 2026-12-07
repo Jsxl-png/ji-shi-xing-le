@@ -150,6 +150,39 @@ extern int libSandy_applyProfile(const char *profileName);
 
 static BOOL PMReady, PMQueued, PMReconciling, PMInterrupted, PMAudioAllowed = YES;
 static BOOL PMScreenKnown, PMScreenOn, PMAudioConfigured;
+// Resume permission is independent of preferences/route permission: a reload
+// must not undo an interruption End that withheld shouldResume.
+static BOOL PMAudioResumeAllowed = YES;
+static NSInteger PMInterruptionKind(BOOL numeric, double kind) {
+    if (!numeric) return -1;
+    if (kind == AVAudioSessionInterruptionTypeBegan) return AVAudioSessionInterruptionTypeBegan;
+    if (kind == AVAudioSessionInterruptionTypeEnded) return AVAudioSessionInterruptionTypeEnded;
+    return -1;
+}
+static BOOL PMInterruptionMayResume(BOOL numeric, double options) {
+    // Only the defined old-OS option is accepted; missing/unknown values mute.
+    return numeric && options == AVAudioSessionInterruptionOptionShouldResume;
+}
+static BOOL PMApplyInterruption(NSInteger kind, BOOL shouldResume) {
+    if (kind != AVAudioSessionInterruptionTypeBegan && kind != AVAudioSessionInterruptionTypeEnded) return NO;
+    PMInterrupted = kind == AVAudioSessionInterruptionTypeBegan;
+    PMAudioResumeAllowed = !PMInterrupted && shouldResume;
+    PMAudioConfigured = NO;
+    return YES;
+}
+static BOOL PMMayPlay(BOOL failed, BOOL playerExists, BOOL rateZero) {
+    // Even a muted audiovisual player may reactivate the shared audio session.
+    return !PMInterrupted && !failed && playerExists && rateZero;
+}
+static BOOL PMMaySound(BOOL requested, BOOL volumePositive, BOOL ready) {
+    return !PMInterrupted && PMAudioResumeAllowed && PMAudioAllowed && requested && volumePositive && ready;
+}
+static BOOL PMHidePoster(BOOL playerExists, BOOL layerReady) {
+    return playerExists && !PMInterrupted && layerReady;
+}
+static BOOL PMPosterCurrent(NSUInteger currentGeneration, NSUInteger requestedGeneration, BOOL sameGenerator) {
+    return currentGeneration == requestedGeneration && sameGenerator;
+}
 static NSDictionary *PMPreferences, *PMFileSignatures;
 static dispatch_queue_t PMIO;
 static dispatch_source_t PMSafetyTimer;
@@ -279,6 +312,8 @@ static BOOL PMValidateFile(NSString *path, PMMediaCheck *check = NULL) {
 @property(nonatomic, strong) AVPlayerLayer *videoLayer;
 @property(nonatomic, strong) UIImageView *imageView;
 @property(nonatomic, strong) AVURLAsset *asset;
+@property(nonatomic, strong) AVAssetImageGenerator *posterGenerator;
+@property(nonatomic) BOOL posterTimedOut;
 @property(nonatomic, copy) NSString *path;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) BOOL loading;
@@ -315,13 +350,17 @@ static BOOL PMValidateFile(NSString *path, PMMediaCheck *check = NULL) {
     ++self.generation;
     self.wanted = NO;
     [self.asset cancelLoading]; self.asset = nil;
+    [self.posterGenerator cancelAllCGImageGeneration]; self.posterGenerator = nil;
+    self.posterTimedOut = NO;
     self.player.muted = YES; [self.player pause];
     [self.looper disableLooping]; self.looper = nil;
     [self.player removeAllItems]; self.videoLayer.player = nil; self.player = nil;
-    self.imageView.image = nil; self.path = nil; self.loading = NO; self.failed = NO;
+    self.imageView.image = nil; self.imageView.hidden = NO;
+    self.path = nil; self.loading = NO; self.failed = NO;
 }
 - (void)dealloc {
-    [_asset cancelLoading]; [_player pause]; [_looper disableLooping];
+    [_asset cancelLoading]; [_posterGenerator cancelAllCGImageGeneration];
+    [_player pause]; [_looper disableLooping];
     _videoLayer.player = nil;
 }
 - (void)loadPath:(NSString *)path {
@@ -333,6 +372,7 @@ static BOOL PMValidateFile(NSString *path, PMMediaCheck *check = NULL) {
         PMSurface *s = weak;
         if (!s || s.generation != generation || !s.loading) return;
         ++s.generation; [s.asset cancelLoading]; s.asset = nil;
+        [s.posterGenerator cancelAllCGImageGeneration]; s.posterGenerator = nil;
         s.loading = NO; s.failed = YES; PMSchedule();
     });
     dispatch_async(PMIO, ^{
@@ -376,19 +416,57 @@ static BOOL PMValidateFile(NSString *path, PMMediaCheck *check = NULL) {
                 [asset statusOfValueForKey:@"duration" error:&error] == AVKeyValueStatusLoaded &&
                 asset.playable && !asset.hasProtectedContent && [asset tracksWithMediaType:AVMediaTypeVideo].count > 0 &&
                 CMTIME_IS_NUMERIC(asset.duration) && CMTimeGetSeconds(asset.duration) > 0;
+            // A generator object alone does not decode; dispatch the actual
+            // request only on the main-queue interrupted path below.
+            // Non-interrupted startup retains the original asset-ready timing.
+            AVAssetImageGenerator *poster = ready ? [AVAssetImageGenerator assetImageGeneratorWithAsset:asset] : nil;
+            poster.maximumSize = CGSizeMake(768, 768);
+            poster.appliesPreferredTrackTransform = YES;
             dispatch_async(dispatch_get_main_queue(), ^{
                 PMSurface *s = weak; if (!s || s.generation != generation) return;
-                s.loading = NO; s.asset = nil; s.failed = !ready;
-                if (ready) {
+                s.failed = !ready;
+                if (!ready) { s.loading = NO; s.asset = nil; PMSchedule(); return; }
+                void (^createPlayer)(void) = ^{
+                    PMSurface *current = weak;
+                    if (!current || current.generation != generation) return;
+                    current.loading = NO; current.asset = nil;
                     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
                     item.preferredForwardBufferDuration = 1.0;
-                    s.player = [AVQueuePlayer queuePlayerWithItems:@[]];
-                    s.player.muted = YES;
-                    s.player.automaticallyWaitsToMinimizeStalling = YES;
-                    s.player.preventsDisplaySleepDuringVideoPlayback = NO;
-                    s.looper = [AVPlayerLooper playerLooperWithPlayer:s.player templateItem:item];
-                    s.videoLayer.player = s.player;
-                }
+                    current.player = [AVQueuePlayer queuePlayerWithItems:@[]];
+                    current.player.muted = YES;
+                    current.player.automaticallyWaitsToMinimizeStalling = YES;
+                    current.player.preventsDisplaySleepDuringVideoPlayback = NO;
+                    current.looper = [AVPlayerLooper playerLooperWithPlayer:current.player templateItem:item];
+                    current.videoLayer.player = current.player;
+                    PMSchedule();
+                };
+                // Read interruption only on main. A normal asset must not wait
+                // for a poster and lose the original 15-second loading budget.
+                if (!PMInterrupted) { createPlayer(); return; }
+                s.posterGenerator = poster; s.posterTimedOut = NO;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                    PMSurface *current = weak;
+                    if (!current || !PMPosterCurrent(current.generation, generation, current.posterGenerator == poster)) return;
+                    current.posterTimedOut = YES;
+                    [poster cancelAllCGImageGeneration];
+                    // Wait for the cancellation callback before creating a
+                    // player. The outer 15s deadline fails closed if it stalls.
+                });
+                // This API performs decoding asynchronously; no synchronous
+                // image/file read or copyCGImageAtTime is allowed on main.
+                [poster generateCGImagesAsynchronouslyForTimes:@[[NSValue valueWithCMTime:kCMTimeZero]]
+                    completionHandler:^(CMTime requested, CGImageRef image, CMTime actual,
+                                        AVAssetImageGeneratorResult result, NSError *posterError) {
+                    (void)requested; (void)actual; (void)posterError;
+                    UIImage *frame = result == AVAssetImageGeneratorSucceeded && image ? [UIImage imageWithCGImage:image] : nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        PMSurface *current = weak;
+                        if (!current || !PMPosterCurrent(current.generation, generation, current.posterGenerator == poster)) return;
+                        if (!current.posterTimedOut) current.imageView.image = frame;
+                        current.posterGenerator = nil;
+                        createPlayer();
+                    });
+                }];
                 PMSchedule();
             });
         }];
@@ -810,7 +888,7 @@ static unsigned PMCommonGate(void) {
     if (!PMBool(PMPreferences[@"Enabled"])) return PMDiagGateGlobalOff;
     if (!PMScreenKnown) return PMDiagGateScreenUnknown;
     if (!PMScreenOn) return PMDiagGateScreenOff;
-    if (PMInterrupted) return PMDiagGateInterrupted;
+    // Interruption blocks AV playback/audio, not visual host admission.
     return PMDiagGateAccepted;
 }
 static unsigned PMSceneBaseGate(NSString *scene) {
@@ -856,7 +934,7 @@ static void PMReconcile(void) {
     PMRefreshScreen();
     PMRuntimeDiagnostic = (PMRuntimeDiagnostic & ~(1ULL << 14)) | (PMBool(PMPreferences[@"Enabled"]) ? 1ULL << 14 : 0);
     for (NSUInteger i = 0; i < 6; ++i) PMSceneDiagnostics[i] &= (0xffffULL << 24) | 7ULL;
-    BOOL active = PMBool(PMPreferences[@"Enabled"]) && PMScreenKnown && PMScreenOn && !PMInterrupted;
+    BOOL active = PMBool(PMPreferences[@"Enabled"]) && PMScreenKnown && PMScreenOn;
     BOOL locked = YES; // Unknown lock manager must never start Home.
     BOOL lockGetter = PMReadBool(PMShared(@"SBLockScreenManager"), @"isUILocked", &locked);
     BOOL front = PMHomeIsFrontmost();
@@ -964,9 +1042,13 @@ static void PMReconcile(void) {
         }
         if (surface.failed) { surface.hidden = YES; continue; }
         surface.hidden = NO;
-        if ((!audioWinner || PMPriority(slot.scene) > PMPriority(audioWinner.scene)) && PMAudioAllowed && PMBool(PMPreferences[PMKey(slot.scene, @"SoundEnabled")]) &&
-            PMClampedVolume(PMPreferences[PMKey(slot.scene, @"Volume")]) > 0 &&
-            surface.player.status == AVPlayerStatusReadyToPlay) audioWinner = slot;
+        // The still is a fallback only; ready video must not stay covered after
+        // a valid End. Static image selections have no player and stay visible.
+        surface.imageView.hidden = PMHidePoster(surface.player != nil, surface.videoLayer.readyForDisplay);
+        if ((!audioWinner || PMPriority(slot.scene) > PMPriority(audioWinner.scene)) &&
+            PMMaySound(PMBool(PMPreferences[PMKey(slot.scene, @"SoundEnabled")]),
+                PMClampedVolume(PMPreferences[PMKey(slot.scene, @"Volume")]) > 0,
+                surface.player && surface.player.status == AVPlayerStatusReadyToPlay)) audioWinner = slot;
     }
     // Silence every loser first; an unchanged winner is never mute-toggled.
     for (PMSlot *slot in PMSlots) if (slot != audioWinner && !slot.surface.player.muted) slot.surface.player.muted = YES;
@@ -976,7 +1058,8 @@ static void PMReconcile(void) {
         AVQueuePlayer *player = slot.surface.player;
         player.volume = (float)PMClampedVolume(PMPreferences[PMKey(slot.scene, @"Volume")]);
         if (player.muted != (slot != audioWinner)) player.muted = slot != audioWinner;
-        if (!slot.surface.failed && player && player.rate == 0) [player play];
+        if (PMInterrupted) [player pause];
+        else if (PMMayPlay(slot.surface.failed, player != nil, player.rate == 0)) [player play];
         if (!slot.surface.failed && (player || slot.surface.loading)) needsSafety = YES;
     }
     PMSetTimer(active && needsSafety);
@@ -1321,12 +1404,16 @@ static void PMInstallObservers(void) {
     }
     id interruption = [center addObserverForName:AVAudioSessionInterruptionNotification object:nil
         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-            PMInterrupted = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan;
+            id type = note.userInfo[AVAudioSessionInterruptionTypeKey];
+            BOOL numeric = [type isKindOfClass:NSNumber.class];
+            NSInteger kind = PMInterruptionKind(numeric, numeric ? [type doubleValue] : 0);
+            id option = note.userInfo[AVAudioSessionInterruptionOptionKey];
+            BOOL optionNumeric = [option isKindOfClass:NSNumber.class];
+            BOOL shouldResume = PMInterruptionMayResume(optionNumeric, optionNumeric ? [option doubleValue] : 0);
+            // Unknown/missing/fractional types cannot synthesize End, clear the
+            // raw interrupted flag, or grant audio. No timeout clears it either.
+            if (!PMApplyInterruption(kind, shouldResume)) return;
             PMRecordSceneEvent(PMDiagEventAudioInterruption, nil);
-            if (!PMInterrupted) {
-                PMAudioConfigured = NO;
-                PMAudioAllowed = ([note.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue] & AVAudioSessionInterruptionOptionShouldResume) != 0;
-            }
             PMReconcile();
         }];
     [PMObservers addObject:interruption];

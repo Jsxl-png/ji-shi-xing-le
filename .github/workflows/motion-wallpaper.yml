@@ -1,5 +1,5 @@
 name: Build Peng Motion Wallpaper Dual Native
-# 0.1.2 / build3: only ordinary rootless + native RootHide, iOS 15.0–17.0.
+# 0.1.3 / build4: only ordinary rootless + native RootHide, iOS 15.0–17.0.
 # Both variants contain real arm64 + arm64e Mach-O; neither is a converted DEB.
 # Archive gate fix: accept the real dpkg '.' directory root, never files/links or duplicate aliases.
 # Clean-CI icon regression: store artwork is an external release asset, not a bundle resource.
@@ -28,7 +28,7 @@ defaults:
     shell: bash
 
 env:
-  RELEASE_TAG: peng-motionwallpaper-build-3
+  RELEASE_TAG: peng-motionwallpaper-build-4
   THEOS_COMMIT: 958fea4f779943505b15b93c88bb4db8d97b346d
   SDK_COMMIT: 0222fd5413cf4b9af096f37b4621afa2688572f7
   LIBSANDY_HEADER_COMMIT: 9c77311172485e92bf0c439391be5a9565c877e4

@@ -1,13 +1,99 @@
 #pragma once
-// Public, non-sensitive read-only runtime diagnostic protocol v1.
+// Public, non-sensitive read-only runtime diagnostic protocol v2.
 // No paths, file names, notification content or media identifiers are carried.
 #include <stdint.h>
-#define PM_DIAG_VERSION UINT64_C(1)
+#define PM_DIAG_VERSION UINT64_C(2)
 #define PM_DIAG_REQUEST "com.penggg.motionwallpaper/diagnostics.request"
 #define PM_DIAG_RESPONSE "com.penggg.motionwallpaper/diagnostics.response"
 #define PM_DIAG_RUNTIME "com.penggg.motionwallpaper/diagnostics.runtime"
 #define PM_DIAG_SCENE_PREFIX "com.penggg.motionwallpaper/diagnostics.scene."
 #define PM_DIAG_SCENE_COUNT 6
+// Preserve old token indices 0=request,1=runtime,2..7=scenes,8=response.
+// v2 indices9..76 use EXTRA_PREFIX and a decimal extra index0..67.
+#define PM_DIAG_EXTRA_PREFIX "com.penggg.motionwallpaper/diagnostics.v2.extra."
+#define PM_DIAG_EXTRA_CONTEXT 0
+#define PM_DIAG_EXTRA_HISTORY_META 1
+#define PM_DIAG_EXTRA_AGE 2
+#define PM_DIAG_EXTRA_CAPABILITIES 3
+#define PM_DIAG_EXTRA_HISTORY_BASE 4
+#define PM_DIAG_HISTORY_CAPACITY 64
+#define PM_DIAG_EXTRA_COUNT (PM_DIAG_EXTRA_HISTORY_BASE + PM_DIAG_HISTORY_CAPACITY)
+#define PM_DIAG_TOKEN_COUNT (9 + PM_DIAG_EXTRA_COUNT)
+#define PM_DIAG_SCENE_GATE(v) (((v) >> 40) & UINT64_C(255))
+#define PM_DIAG_SCENE_MOUNT(v) (((v) >> 48) & UINT64_C(255))
+// Scene56..63 remain zero. Gate is the first applicable admission rejection;
+// mount0 is NOT ATTEMPTED, mount1 is structurally validated (not pixel proof).
+enum PMDiagnosticGate {
+    PMDiagGateAccepted=0, PMDiagGateNotReady=1, PMDiagGateGlobalOff=2,
+    PMDiagGateScreenUnknown=3, PMDiagGateScreenOff=4, PMDiagGateInterrupted=5,
+    PMDiagGateSceneOff=6, PMDiagGateNoSelection=7, PMDiagGateFileUnchecked=8,
+    PMDiagGateNoHost=9, PMDiagGateHostInvisible=10, PMDiagGateNoController=11,
+    PMDiagGateWrongOwner=12, PMDiagGateLifecycleInactive=13,
+    PMDiagGateLockedOrUnknown=14, PMDiagGateFrontNotHome=15,
+    PMDiagGateLockCover=16, PMDiagGateControlCover=17
+};
+enum PMDiagnosticMount {
+    PMDiagMountNotAttempted=0, PMDiagMountValidated=1,
+    PMDiagMountOwnerMismatch=2, PMDiagMountUnsupported=3,
+    PMDiagMountBackgroundGetter=4, PMDiagMountForegroundGetter=5,
+    PMDiagMountNoParent=6, PMDiagMountBackgroundOutside=7,
+    PMDiagMountBackgroundInvisible=8, PMDiagMountBackgroundUnsafe=9,
+    PMDiagMountBranchOrder=10, PMDiagMountCoverage=11,
+    PMDiagMountSiblingUnsafe=12, PMDiagMountZPlane=13,
+    PMDiagMountWallpaperController=14, PMDiagMountWallpaperWindow=15,
+    PMDiagMountSceneInactive=16, PMDiagMountSceneMismatch=17,
+    PMDiagMountWindowOrder=18, PMDiagMountInterveningWindow=19,
+    PMDiagMountOpaqueHomeAncestry=20, PMDiagMountPresentedForeground=21,
+    PMDiagMountBackgroundBranch=22, PMDiagMountOwnerInvisible=23,
+    PMDiagMountSurfaceDetached=24, PMDiagMountSurfaceBranchChanged=25,
+    PMDiagMountSurfaceZChanged=26, PMDiagMountSurfaceOrderChanged=27,
+    PMDiagMountOutsideOwner=28, PMDiagMountNonfiniteGeometry=29,
+    PMDiagMountScreenMismatch=30, PMDiagMountSafetyNoSurface=31,
+    PMDiagMountCardContract=32, PMDiagMountWindowSet=33
+};
+enum PMDiagnosticEvent {
+    PMDiagEventNone=0, PMDiagEventReconcile=1, PMDiagEventLoad=2,
+    PMDiagEventLayout=3, PMDiagEventWillAppear=4, PMDiagEventDidAppear=5,
+    PMDiagEventWillDisappear=6, PMDiagEventDidDisappear=7,
+    PMDiagEventFrontChanged=8, PMDiagEventLockState=9,
+    PMDiagEventScreenState=10, PMDiagEventCCWillPresent=11,
+    PMDiagEventCCDidPresent=12, PMDiagEventCCWillDismiss=13,
+    PMDiagEventCCDidDismiss=14, PMDiagEventSceneActivate=15,
+    PMDiagEventSceneDeactivate=16, PMDiagEventReload=17,
+    PMDiagEventSafety=18, PMDiagEventMemory=19,
+    PMDiagEventAudioInterruption=20, PMDiagEventStartupAdopt=21,
+    PMDiagEventTransitionCancelled=22, PMDiagEventWallpaperInvalidated=23,
+    PMDiagEventNoncurrentIgnored=24
+};
+// Extra0 context: source bits0..1 (0=none,1=SpringBoard,2=workspace);
+// result2..3 (0=unknown,1=nil,2=SpringBoard,3=other/unrecognized);
+// bit4=front getter available,5=bundle getter available,6=lock getter available,
+// 7=locked-or-unknown,8=CC isPresented getter available,9=presented-or-unknown,
+// 10=CC latch,11=current CC view visible,12=raw Home-frontmost result.
+// Per-scene bits24..29=current controller actual visible,32..37=known,
+// 40..45=lifecycle flag (only lock/home/control have lifecycle controllers).
+// Extra1 history metadata: count0..6 (0..64), next8..13 (0..63),
+// total-event sequence16..47 (uint32 saturating); other bits zero.
+// Extra2: low32=last reconcile seconds,high32=request seconds, relative to
+// first runtime monotonic-clock baseline, each uint32 saturating. Zero history
+// and no ready bit means no reconcile; request reads clock/cache only.
+// Extra3: scene i has byte i*8: class supported bit0, installed load/layout/
+// willAppear/didAppear/willDisappear/didDisappear bits1..6. Notifications may
+// report zero (not applicable). Global48=launch hook,49=CC willPresent hook,
+// 50=CC didDismiss hook,51=frontDisplayDidChange hook. Other bits zero.
+// Extras4..67 are a fixed physical ring; start=(next+64-count)%64, then count
+// entries. Each record: scene0..2 (6=global),event3..7,gate8..15,mount16..23,
+// flags24..31 (current owner,lifecycle flag,actual visible,eligible,
+// mount attempted,mounted,player,safety retired respectively),
+// sequence low16 in32..47 (wraps; order comes from ring metadata),
+// seconds48..63 (saturates65535; do not claim exact age after saturation).
+// Record only relevant existing real events or changes in cached gate/mount
+// state, with deduplication; no new polling, filesystem reads or playback.
+// v2 all68 extra states are mandatory and covered by response invalidation,
+// the non-evicting consumed-nonce registry, and before/after nonce checks.
+// A diagnostic request must only export caches + monotonic time, never invoke
+// reconcile/adopt/discovery/mount/file checks/players. No paths, identifiers,
+// object addresses, media hashes, view text or screenshots in any field.
 // Scene order: notification, notificationOptions, notificationClear, lock, home, control.
 #define PM_DIAG_BIT(n) (UINT64_C(1) << (n))
 #define PM_DIAG_INJECTED PM_DIAG_BIT(8)
@@ -37,7 +123,14 @@
 // enabled,selected,fileOK,hostSeen,hostVisible,eligible,mounted,player,
 // playerReady,layerReady,imageDecoded,loading,failed,ratePositive,
 // audioWinner,mountRejected,decoderLimited,waiting,paused,controllerKnown,
-// controllerVisible,homeFrontmost,lockedOrUnknown,controlCover.
+// lifecycleFlag,aggregateHomeCondition,lockedOrUnknown,controlCover.
+// bit4 hostVisible is an OR over registered hosts, not current-owner visibility.
+// bit20 is the lifecycle latch (with typed startup-adoption exception), not
+// geometric visibility. bit21 is the complete Home arbitration expression.
+// In lifecycle records, gate/mount/eligible/player come from the PREVIOUS
+// reconcile cache; current/lifecycle/visible are sampled at the event. A later
+// Reconcile/Safety record contains the newly computed scene aggregate. These
+// are not a per-owner atomic admission record; scene OR fields may coexist.
 // File rejection reason (bits24..31): 0=none,1=lexical,2=mobile account,
 // 3=root realpath,4=redirected root,5=file realpath,6=canonical mismatch,
 // 7=directory stat/type,8=directory owner,9=world writable,10=open,

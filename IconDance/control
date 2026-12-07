@@ -1,0 +1,9 @@
+Package: com.penggg.icondance
+Name: 鹏的桌面跳舞
+Version: 0.1.0-1
+Architecture: iphoneos-arm64
+Description: Desktop app-icon snapshot humanoid dance overlay for SpringBoard.
+Maintainer: 鹏gg
+Author: 鹏gg
+Section: Tweaks
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader

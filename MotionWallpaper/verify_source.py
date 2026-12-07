@@ -3,7 +3,7 @@
 import argparse, functools, hashlib, importlib.util, json, pathlib, plistlib, re, struct, zlib
 ROOT=pathlib.Path(__file__).resolve().parent
 SCENES=('notification','notificationOptions','notificationClear','lock','home','control')
-VERSION='0.1.2'; BUILD='3'; PACKAGE='com.penggg.motionwallpaper'
+VERSION='0.1.3'; BUILD='4'; PACKAGE='com.penggg.motionwallpaper'
 BUNDLE='PengMotionWallpaperPrefs'; TWEAK='PengMotionWallpaper'
 ARCHS={'rootless':'iphoneos-arm64','roothide':'iphoneos-arm64e'}
 LOADS={'rootless':'@rpath/libsandy.dylib','roothide':'@loader_path/.jbroot/usr/lib/libsandy.dylib'}

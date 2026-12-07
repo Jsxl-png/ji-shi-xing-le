@@ -9,39 +9,207 @@
 #import <sys/stat.h>
 #import <notify.h>
 #import <stdlib.h>
+#import <stdio.h>
 #import "../PMDiagnostics.h"
+
+// PM_DIAGNOSTIC_NATIVE_BEGIN: scalar parsing/notify helpers also exercised off-device.
+typedef struct {
+    uint64_t runtime;
+    uint64_t scenes[PM_DIAG_SCENE_COUNT];
+    uint64_t extras[PM_DIAG_EXTRA_COUNT];
+} PMDiagnosticSnapshot;
+enum { PMDiagnosticPending, PMDiagnosticRuntimeReadFailed, PMDiagnosticSceneReadFailed,
+       PMDiagnosticExtraReadFailed, PMDiagnosticIncompatible, PMDiagnosticComplete };
+static void PMDiagnosticCancelTokens(int tokens[PM_DIAG_TOKEN_COUNT]) {
+    for (unsigned i = 0; i < PM_DIAG_TOKEN_COUNT; ++i) {
+        if (tokens[i] != NOTIFY_TOKEN_INVALID) notify_cancel(tokens[i]);
+        tokens[i] = NOTIFY_TOKEN_INVALID;
+    }
+}
+static int PMDiagnosticRegisterChecks(int tokens[PM_DIAG_TOKEN_COUNT]) {
+    if (notify_register_check(PM_DIAG_REQUEST,&tokens[0]) != NOTIFY_STATUS_OK ||
+        notify_register_check(PM_DIAG_RUNTIME,&tokens[1]) != NOTIFY_STATUS_OK) return 0;
+    for (unsigned i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
+        char name[128];
+        snprintf(name,sizeof(name),"%s%u",PM_DIAG_SCENE_PREFIX,i);
+        if (notify_register_check(name,&tokens[i+2]) != NOTIFY_STATUS_OK) return 0;
+    }
+    for (unsigned i = 0; i < PM_DIAG_EXTRA_COUNT; ++i) {
+        char name[128];
+        snprintf(name,sizeof(name),"%s%u",PM_DIAG_EXTRA_PREFIX,i);
+        if (notify_register_check(name,&tokens[i+9]) != NOTIFY_STATUS_OK) return 0;
+    }
+    return 1;
+}
+static int PMDiagnosticReadSnapshot(const int tokens[PM_DIAG_TOKEN_COUNT], uint64_t nonce,
+                                    PMDiagnosticSnapshot *snapshot) {
+    uint64_t before = 0, after = 0;
+    if (!nonce || notify_get_state(tokens[8],&before) != NOTIFY_STATUS_OK || before != nonce) return PMDiagnosticPending;
+    if (notify_get_state(tokens[1],&snapshot->runtime) != NOTIFY_STATUS_OK) return PMDiagnosticRuntimeReadFailed;
+    for (unsigned i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
+        if (notify_get_state(tokens[i+2],&snapshot->scenes[i]) != NOTIFY_STATUS_OK) return PMDiagnosticSceneReadFailed;
+    }
+    // All 68 extras, including all 64 physical ring slots, are mandatory.
+    for (unsigned i = 0; i < PM_DIAG_EXTRA_COUNT; ++i) {
+        if (notify_get_state(tokens[i+9],&snapshot->extras[i]) != NOTIFY_STATUS_OK) return PMDiagnosticExtraReadFailed;
+    }
+    if (notify_get_state(tokens[8],&after) != NOTIFY_STATUS_OK || after != nonce || before != after) return PMDiagnosticPending;
+    if ((snapshot->runtime & UINT64_C(255)) != PM_DIAG_VERSION || !(snapshot->runtime & PM_DIAG_INJECTED)) return PMDiagnosticIncompatible;
+    return PMDiagnosticComplete;
+}
+static int PMDiagnosticHistoryLayout(uint64_t meta, unsigned *count, unsigned *start, uint32_t *sequence) {
+    const uint64_t allowed = UINT64_C(0x0000ffffffff3f7f);
+    unsigned n = (unsigned)(meta & 127), next = (unsigned)((meta >> 8) & 63);
+    if ((meta & ~allowed) || n > PM_DIAG_HISTORY_CAPACITY) return 0;
+    *count = n; *start = (next + PM_DIAG_HISTORY_CAPACITY - n) % PM_DIAG_HISTORY_CAPACITY;
+    *sequence = (uint32_t)(meta >> 16);
+    return 1;
+}
+static int PMDiagnosticEventValid(uint64_t word) {
+    unsigned scene = (unsigned)(word & 7), event = (unsigned)((word >> 3) & 31);
+    return scene <= 6 && event >= PMDiagEventReconcile && event <= PMDiagEventNoncurrentIgnored &&
+        ((word >> 8) & 255) <= PMDiagGateControlCover && ((word >> 16) & 255) <= PMDiagMountWindowSet;
+}
+static int PMDiagnosticSnapshotAge(uint64_t runtime, uint64_t age, uint32_t *seconds) {
+    uint32_t last = (uint32_t)age, request = (uint32_t)(age >> 32);
+    // Conservatively unknown at baseline zero (also ambiguous with no reconcile).
+    if (!(runtime & PM_DIAG_READY) || !last || last == UINT32_MAX || request == UINT32_MAX || request < last) return 0;
+    *seconds = request - last;
+    return 1;
+}
+// PM_DIAGNOSTIC_NATIVE_END
 
 static NSString *PMDiagnosticYes(uint64_t value, unsigned bit) {
     return (value & PM_DIAG_BIT(bit)) ? @"是" : @"否";
 }
-static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *scenes) {
+static NSString *PMDiagnosticGateName(unsigned code) {
+    NSArray<NSString *> *names = @[@"准入通过",@"运行未就绪",@"总开关关闭",@"屏幕未知",@"屏幕关闭",@"音频中断",
+        @"场景关闭",@"未选择",@"文件未通过检查",@"无宿主",@"聚合宿主不可见",@"无控制器",@"非当前所有者",
+        @"生命周期未激活",@"锁定或未知",@"前台非Home",@"锁屏覆盖",@"控制中心覆盖"];
+    return code < names.count ? names[code] : @"未知gate";
+}
+static NSString *PMDiagnosticMountName(unsigned code) {
+    NSArray<NSString *> *names = @[@"未尝试",@"结构验证通过（非实际像素证明）",@"所有者不匹配",@"不支持",
+        @"背景getter不可用",@"前景getter不可用",@"无父视图",@"背景不在宿主内",@"背景不可见",@"背景不安全",
+        @"分支顺序不安全",@"覆盖范围不足",@"兄弟视图不安全",@"Z平面不安全",@"壁纸控制器不安全",@"壁纸窗口不安全",
+        @"场景未激活",@"场景不匹配",@"窗口顺序不安全",@"中间窗口遮挡风险",@"Home祖先不透明",@"存在呈现前景",
+        @"背景分支不安全",@"所有者不可见",@"表面已脱离",@"表面分支已变",@"表面Z已变",@"表面顺序已变",
+        @"位于所有者之外",@"非有限几何值",@"屏幕不匹配",@"安全检查无表面",@"卡片契约不满足",@"窗口集合不安全"];
+    return code < names.count ? names[code] : @"未知mount";
+}
+static NSString *PMDiagnosticEventName(unsigned code) {
+    NSArray<NSString *> *names = @[@"无事件",@"reconcile",@"加载",@"布局",@"将出现",@"已出现",@"将消失",@"已消失",
+        @"前台变化",@"锁状态",@"屏幕状态",@"CC将呈现",@"CC已呈现",@"CC将关闭",@"CC已关闭",@"场景激活",
+        @"场景停用",@"重载",@"安全检查",@"内存",@"音频中断",@"启动接管",@"转场取消",@"壁纸失效",@"忽略非当前"];
+    return code < names.count ? names[code] : @"未知事件";
+}
+static NSString *PMDiagnosticSceneName(unsigned scene) {
+    return scene < PM_DIAG_SCENE_COUNT ? PMSceneTitle(PMScenes()[scene]) : (scene == 6 ? @"全局" : @"未知场景");
+}
+static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *scenes, NSArray<NSNumber *> *extras) {
+    if (scenes.count != PM_DIAG_SCENE_COUNT || extras.count != PM_DIAG_EXTRA_COUNT)
+        return @"诊断状态不完整；拒绝把缺失字段解释为关闭或未注入。";
+    uint64_t context = extras[PM_DIAG_EXTRA_CONTEXT].unsignedLongLongValue;
+    uint64_t caps = extras[PM_DIAG_EXTRA_CAPABILITIES].unsignedLongLongValue;
+    uint64_t meta = extras[PM_DIAG_EXTRA_HISTORY_META].unsignedLongLongValue;
+    uint32_t age = 0, sequence = 0;
+    unsigned count = 0, start = 0;
+    BOOL validHistory = PMDiagnosticHistoryLayout(meta,&count,&start,&sequence);
     NSMutableString *text = [NSMutableString stringWithFormat:
-        @"当前快照；设置在前台时，桌面和锁屏暂停属于正常情况。\n"
+        @"当前缓存快照；设置在前台时，桌面和锁屏暂停属于正常情况。应结合下方实际场景历史，不能用此时eligible否确诊。\n"
          "已注入：%@；启动钩子：%@\n启动回调：%@；运行就绪：%@\n"
          "配置同步：%@；字典读取：%@；空域：%@\n"
          "运行端总开关：%@；读取结果：%llu（尝试%llu）\n"
          "屏幕已知/亮屏：%@/%@；dim/触摸停用/blank：%@/%@/%@\n"
+         "屏幕getter/display通知/blank通知可用：%@/%@/%@；getter原始亮屏：%@；display值>1：%@\n"
          "只读授权返回成功：%@（不等于文件可读）\nUID为mobile：%@；音频中断：%@\n",
         PMDiagnosticYes(runtime,8),PMDiagnosticYes(runtime,9),PMDiagnosticYes(runtime,10),PMDiagnosticYes(runtime,11),
         PMDiagnosticYes(runtime,12),PMDiagnosticYes(runtime,13),PMDiagnosticYes(runtime,15),PMDiagnosticYes(runtime,14),
         (unsigned long long)PM_DIAG_PREFS_ERROR(runtime),(unsigned long long)PM_DIAG_ATTEMPT(runtime),
         PMDiagnosticYes(runtime,16),PMDiagnosticYes(runtime,17),PMDiagnosticYes(runtime,18),PMDiagnosticYes(runtime,19),PMDiagnosticYes(runtime,20),
+        PMDiagnosticYes(runtime,52),PMDiagnosticYes(runtime,53),PMDiagnosticYes(runtime,54),PMDiagnosticYes(runtime,55),PMDiagnosticYes(runtime,56),
         PMDiagnosticYes(runtime,22),PMDiagnosticYes(runtime,23),PMDiagnosticYes(runtime,21)];
+    if (runtime & ~UINT64_C(0x01ffff3fffffffff)) [text appendString:@"runtime保留位非零：格式错误/未知。\n"];
+    if (PMDiagnosticSnapshotAge(runtime,extras[PM_DIAG_EXTRA_AGE].unsignedLongLongValue,&age))
+        [text appendFormat:@"快照距末次reconcile缓存：%u秒（不是事件年龄）\n",age];
+    else [text appendString:@"快照年龄：unknown（未ready、无可确认reconcile、基线零、时钟饱和或倒序）\n"];
+    const uint64_t contextMask = UINT64_C(0x00003f3f3f001fff);
+    BOOL contextValid = !(context & ~contextMask) && (context & 3) != 3;
+    if (!contextValid) [text appendString:@"context格式错误/未知；以下current owner字段不可判定。\n"];
+    else {
+        NSArray<NSString *> *sources = @[@"none",@"SpringBoard",@"workspace"];
+        NSArray<NSString *> *results = @[@"unknown",@"nil",@"Home",@"other/未识别"];
+        NSString *lock = !(context & PM_DIAG_BIT(6)) ? @"unknown（getter不可用）" :
+            ((context & PM_DIAG_BIT(7)) ? @"锁定或unknown" : @"未锁定");
+        [text appendFormat:@"上下文：锁=%@；前台来源=%@ 结果=%@\n前台getter/bundle getter可用=%@/%@；raw Home条件=%@\n"
+            "CC getter=%@ presented或unknown=%@ latch=%@ current view可见=%@\n",
+            lock,sources[context & 3],results[(context >> 2) & 3],PMDiagnosticYes(context,4),PMDiagnosticYes(context,5),
+            PMDiagnosticYes(context,12),PMDiagnosticYes(context,8),PMDiagnosticYes(context,9),PMDiagnosticYes(context,10),PMDiagnosticYes(context,11)];
+    }
+    [text appendFormat:@"全局hook安装caps（非执行/显示证明）：launch=%@ CCwillPresent=%@ CCdidDismiss=%@ frontChange=%@\n",
+        PMDiagnosticYes(caps,48),PMDiagnosticYes(caps,49),PMDiagnosticYes(caps,50),PMDiagnosticYes(caps,51)];
+    if (caps & ~UINT64_C(0x000f7f7f7f7f7f7f)) [text appendString:@"caps保留位非零：含未知字段，不推断未注入。\n"];
     for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
         uint64_t state = scenes[i].unsignedLongLongValue;
-        [text appendFormat:@"\n%@：开%@ 选%@ 读%@\n宿主%@ 可见%@ 资格%@ 挂载%@\n播放器%@ 就绪%@ 出帧%@ 播放%@ 失败%@\n文件检查码%llu / errno%llu\n",
-            PMSceneTitle(PMScenes()[i]),PMDiagnosticYes(state,0),PMDiagnosticYes(state,1),PMDiagnosticYes(state,2),
+        unsigned gate = (unsigned)PM_DIAG_SCENE_GATE(state), mount = (unsigned)PM_DIAG_SCENE_MOUNT(state);
+        [text appendFormat:@"\n%@：开%@ 选%@ fileOK%@\n宿主曾见%@ 聚合host可见%@ eligible%@ mounted%@\n"
+            "player%@ playerReady%@ layerReady%@ rate>0%@ failed%@\n"
+            "imageDecoded%@ loading%@ audioWinner%@ mountRejected%@ decoderLimited%@ waiting%@ paused%@\n"
+            "controllerKnown%@ 生命周期flag(bit20)%@ 聚合Home条件(bit21)%@ lockedOrUnknown%@ controlCover%@\n"
+            "gate=%u（%@）；mount=%u（%@）\n文件检查码%llu / errno%llu\n",
+            PMDiagnosticSceneName((unsigned)i),PMDiagnosticYes(state,0),PMDiagnosticYes(state,1),PMDiagnosticYes(state,2),
             PMDiagnosticYes(state,3),PMDiagnosticYes(state,4),PMDiagnosticYes(state,5),PMDiagnosticYes(state,6),
             PMDiagnosticYes(state,7),PMDiagnosticYes(state,8),PMDiagnosticYes(state,9),PMDiagnosticYes(state,13),PMDiagnosticYes(state,12),
+            PMDiagnosticYes(state,10),PMDiagnosticYes(state,11),PMDiagnosticYes(state,14),PMDiagnosticYes(state,15),PMDiagnosticYes(state,16),
+            PMDiagnosticYes(state,17),PMDiagnosticYes(state,18),PMDiagnosticYes(state,19),PMDiagnosticYes(state,20),PMDiagnosticYes(state,21),
+            PMDiagnosticYes(state,22),PMDiagnosticYes(state,23),gate,PMDiagnosticGateName(gate),mount,PMDiagnosticMountName(mount),
             (unsigned long long)PM_DIAG_SCENE_ERROR(state),(unsigned long long)PM_DIAG_SCENE_ERRNO(state)];
+        if (state >> 56) [text appendString:@"scene保留位非零：格式错误/未知。\n"];
+        if (contextValid) {
+            [text appendFormat:@"实际current owner：known%@ visible%@；生命周期%@\n",
+                PMDiagnosticYes(context,(unsigned)(32+i)),PMDiagnosticYes(context,(unsigned)(24+i)),
+                i < 3 ? @"N/A（卡片无controller）" : PMDiagnosticYes(context,(unsigned)(40+i))];
+        }
+        unsigned byte = (unsigned)((caps >> (i*8)) & 255);
+        if (i < 3 && !byte) [text appendString:@"hook caps=0：N/A（卡片无生命周期controller；不是未注入）\n"];
+        else [text appendFormat:@"hook安装caps=0x%02x：class%@ load%@ layout%@ willAppear%@ didAppear%@ willDisappear%@ didDisappear%@（仅安装位）\n",
+            byte,PMDiagnosticYes(byte,0),PMDiagnosticYes(byte,1),PMDiagnosticYes(byte,2),PMDiagnosticYes(byte,3),
+            PMDiagnosticYes(byte,4),PMDiagnosticYes(byte,5),PMDiagnosticYes(byte,6)];
     }
-    [text appendString:@"\n未见可见宿主或出帧不单独证明故障；出帧也不证明未被其他层遮挡。诊断不包含路径、文件名或视频内容。"];
+    [text appendString:@"\n有限实际场景历史（oldest→newest；至多64项，Settings请求不清空；不保证保留全部拒绝）\n"];
+    if (!validHistory) [text appendString:@"historymeta格式错误：拒绝解析ring，不推断为空。\n"];
+    else {
+        [text appendFormat:@"count=%u；metadata fullsequence=%u（32位饱和，仅辅助，不是唯一事件ID）\n",count,sequence];
+        if (!count) [text appendString:@"无保留事件；不能据此判断实际场景。\n"];
+        for (unsigned n = 0; n < count; ++n) {
+            unsigned slot = (start+n) % PM_DIAG_HISTORY_CAPACITY;
+            uint64_t word = extras[PM_DIAG_EXTRA_HISTORY_BASE+slot].unsignedLongLongValue;
+            unsigned scene = (unsigned)(word & 7), event = (unsigned)((word >> 3) & 31);
+            unsigned gate = (unsigned)((word >> 8) & 255), mount = (unsigned)((word >> 16) & 255);
+            unsigned seq = (unsigned)((word >> 32) & 65535), seconds = (unsigned)(word >> 48);
+            if (!PMDiagnosticEventValid(word)) {
+                [text appendFormat:@"#%u slot%u 格式错误/未知：scene%u event%u gate%u mount%u；不作场景结论\n",n+1,slot,scene,event,gate,mount];
+                continue;
+            }
+            NSString *stamp = seconds == 65535 ? @"t≥65535s（饱和，年龄unknown）" : [NSString stringWithFormat:@"t=%us（相对基线，非年龄）",seconds];
+            [text appendFormat:@"#%u %@ %@ %@ seq16=%u gate%u:%@ mount%u:%@ owner%@ life%@ visible%@ eligible%@ tried%@ mounted%@ player%@ retired%@\n",
+                n+1,PMDiagnosticSceneName(scene),PMDiagnosticEventName(event),stamp,seq,gate,PMDiagnosticGateName(gate),mount,PMDiagnosticMountName(mount),
+                PMDiagnosticYes(word,24),PMDiagnosticYes(word,25),PMDiagnosticYes(word,26),PMDiagnosticYes(word,27),
+                PMDiagnosticYes(word,28),PMDiagnosticYes(word,29),PMDiagnosticYes(word,30),PMDiagnosticYes(word,31)];
+        }
+    }
+    [text appendString:@"\n生命周期行的gate/mount/eligible/player来自上一份reconcile缓存；owner/life/visible是事件时采样。随后reconcile或Safety行才是新计算，不是同一owner的原子准入记录。\n"
+        "场景位是多个宿主的聚合OR，可能同时mounted与mountRejected；不能把理由归给每个宿主。启动时保留typed已加载owner的几何可见性接管例外。\n"
+        "seq16会回绕；历史顺序只依ring元数据，不以序号或时间排序。时间65535饱和后不能算精确年龄。\n"
+        "mount0=未尝试，mount1=结构验证而非像素证明。layerReady不等于屏幕已出帧；出帧也不证明未被其他层遮挡。"
+        "目标层序为系统壁纸<插件视频<图标/时间/通知/CC按钮且不挡触控；本诊断不证明已达到或已修复。"
+        "仅导出缓存与有限历史，不触发reconcile、宿主发现、媒体读取或播放；不包含路径、文件名、bundleID、地址或私媒体。"];
     return text;
 }
 
 // Explicit one-shot request. No persistent polling, file writes or preference mutation.
 @interface PMDiagnosticRequest : NSObject {
-    int _tokens[9];
+    int _tokens[PM_DIAG_TOKEN_COUNT];
     uint64_t _nonce;
     BOOL _completed;
 }
@@ -51,15 +219,12 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
 @end
 @implementation PMDiagnosticRequest
 - (instancetype)init {
-    if ((self = [super init])) for (NSUInteger i = 0; i < 9; ++i) _tokens[i] = NOTIFY_TOKEN_INVALID;
+    if ((self = [super init])) for (NSUInteger i = 0; i < PM_DIAG_TOKEN_COUNT; ++i) _tokens[i] = NOTIFY_TOKEN_INVALID;
     return self;
 }
 - (void)cancel {
     _completed = YES;
-    for (NSUInteger i = 0; i < 9; ++i) {
-        if (_tokens[i] != NOTIFY_TOKEN_INVALID) notify_cancel(_tokens[i]);
-        _tokens[i] = NOTIFY_TOKEN_INVALID;
-    }
+    PMDiagnosticCancelTokens(_tokens);
     self.completion = nil;
 }
 - (void)dealloc { [self cancel]; }
@@ -71,40 +236,39 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
 }
 - (void)readResponse {
     if (_completed) return;
-    uint64_t before = 0, after = 0, runtime = 0;
-    if (notify_get_state(_tokens[8],&before) != NOTIFY_STATUS_OK || before != _nonce) return;
-    if (notify_get_state(_tokens[1],&runtime) != NOTIFY_STATUS_OK) {
+    PMDiagnosticSnapshot snapshot = {0};
+    int result = PMDiagnosticReadSnapshot(_tokens,_nonce,&snapshot);
+    if (result == PMDiagnosticPending) return;
+    if (result == PMDiagnosticRuntimeReadFailed) {
         [self finishMessage:@"运行时已响应，但无法读取完整诊断状态；未把失败当成关闭。"]; return;
     }
-    NSMutableArray<NSNumber *> *scenes = [NSMutableArray array];
-    for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
-        uint64_t state = 0;
-        if (notify_get_state(_tokens[i+2],&state) != NOTIFY_STATUS_OK) {
-            [self finishMessage:@"运行时已响应，但场景诊断状态不完整；请稍后手动重试。"]; return;
-        }
-        [scenes addObject:@(state)];
+    if (result == PMDiagnosticSceneReadFailed) {
+        [self finishMessage:@"运行时已响应，但场景诊断状态不完整；请稍后手动重试。"]; return;
     }
-    if (notify_get_state(_tokens[8],&after) != NOTIFY_STATUS_OK || after != _nonce || before != after) return;
-    if ((runtime & UINT64_C(255)) != PM_DIAG_VERSION || !(runtime & PM_DIAG_INJECTED)) {
+    if (result == PMDiagnosticExtraReadFailed) {
+        [self finishMessage:@"v2扩展诊断状态不完整；68项均为必需，拒绝降级或把缺失解释为关闭。请手动重试。"]; return;
+    }
+    if (result != PMDiagnosticComplete) {
         [self finishMessage:@"收到不兼容或不完整的运行诊断响应，不能据此判断背景运行状态。"]; return;
     }
-    [self finishMessage:PMDiagnosticDescription(runtime,scenes)];
+    NSMutableArray<NSNumber *> *scenes = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *extras = [NSMutableArray array];
+    for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
+        uint64_t state = snapshot.scenes[i]; [scenes addObject:@(state)];
+    }
+    for (NSUInteger i = 0; i < PM_DIAG_EXTRA_COUNT; ++i) [extras addObject:@(snapshot.extras[i])];
+    [self finishMessage:PMDiagnosticDescription(snapshot.runtime,scenes,extras)];
 }
 - (void)startWithCompletion:(void (^)(NSString *))completion {
     NSCAssert(NSThread.isMainThread,@"Runtime diagnostics must be requested on main");
     if (_completed || self.completion) return;
     self.completion = completion;
-    BOOL registered = notify_register_check(PM_DIAG_REQUEST,&_tokens[0]) == NOTIFY_STATUS_OK &&
-        notify_register_check(PM_DIAG_RUNTIME,&_tokens[1]) == NOTIFY_STATUS_OK;
-    for (NSUInteger i = 0; registered && i < PM_DIAG_SCENE_COUNT; ++i) {
-        NSString *name = [NSString stringWithFormat:@"%s%lu",PM_DIAG_SCENE_PREFIX,(unsigned long)i];
-        registered = notify_register_check(name.UTF8String,&_tokens[i+2]) == NOTIFY_STATUS_OK;
-    }
+    BOOL registered = PMDiagnosticRegisterChecks(_tokens);
     __weak PMDiagnosticRequest *weakSelf = self;
     if (registered) registered = notify_register_dispatch(PM_DIAG_RESPONSE,&_tokens[8],dispatch_get_main_queue(),^(__unused int token) {
         [weakSelf readResponse];
     }) == NOTIFY_STATUS_OK;
-    if (!registered) { [self finishMessage:@"无法建立运行诊断通知通道；未修改任何素材或设置。"]; return; }
+    if (!registered) { [self finishMessage:@"无法建立完整v2运行诊断通知通道（含必需扩展）；拒绝降级，未修改任何素材或设置。"]; return; }
     arc4random_buf(&_nonce,sizeof(_nonce)); if (!_nonce) _nonce = 1;
     if (notify_set_state(_tokens[0],_nonce) != NOTIFY_STATUS_OK || notify_post(PM_DIAG_REQUEST) != NOTIFY_STATUS_OK) {
         [self finishMessage:@"运行诊断请求发送失败，无法判断注入或背景状态。"]; return;

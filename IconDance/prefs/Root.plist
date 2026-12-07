@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>title</key><string>鹏的桌面跳舞</string>
+<key>items</key><array>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>鹏的桌面跳舞</string><key>footerText</key><string>鹏gg · 0.1.0 (1)
+这是图标快照组成的人形舞蹈，不会真正重排桌面图标或修改布局；不是音乐律动，也不采集音频。使用图标前，请先停止跳舞。不需要任何媒体或其他隐私权限。</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用</string><key>key</key><string>Enabled</string><key>defaults</key><string>com.penggg.icondance</string><key>default</key><false/><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>自动开始</string><key>key</key><string>AutoStart</string><key>defaults</key><string>com.penggg.icondance</string><key>default</key><false/><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>播放控制</string><key>footerText</key><string>首次安装默认关闭。先启用，再点开始并返回主屏幕。自动开始仅在启用后生效；关闭时需手动开始。停止按钮始终可用，关闭启用也会发送停止请求。</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>开始跳舞</string><key>action</key><string>startDance</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>停止跳舞</string><key>action</key><string>stopDance</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>舞蹈外观</string><key>footerText</key><string>速度：0.25–2 倍，默认 1。大小：0.6–1.4 倍，默认 1。仅调整舞蹈快照，不改动真实桌面布局。</string></dict>
+<dict><key>cell</key><string>PSSliderCell</string><key>label</key><string>速度</string><key>key</key><string>Speed</string><key>defaults</key><string>com.penggg.icondance</string><key>default</key><real>1</real><key>min</key><real>0.25</real><key>max</key><real>2</real><key>showValue</key><true/><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSSliderCell</string><key>label</key><string>大小</string><key>key</key><string>Scale</string><key>defaults</key><string>com.penggg.icondance</string><key>default</key><real>1</real><key>min</key><real>0.6</real><key>max</key><real>1.4</real><key>showValue</key><true/><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>恢复设置</string><key>footerText</key><string>只恢复本插件的四项设置并停止舞蹈；不会注销、重启桌面或改动其他插件。</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>恢复默认设置</string><key>action</key><string>confirmReset</string></dict>
+</array></dict></plist>

@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from prepare_publication import ASSETS, REPOSITORY, prepare
 import publish_release as publisher
 
-TAG='peng-motionwallpaper-build-4'; SHA='a'*40
+TAG='peng-motionwallpaper-build-5'; SHA='a'*40
 class FakeGitHub:
     """Stateful HTTP/gh boundary: by-tag GET cannot see a draft. No real gh runs."""
     def __init__(self,root):
@@ -91,7 +91,7 @@ class PublicationTests(unittest.TestCase):
     def test_wrong_tag_or_commit(self):
         for tag,sha in (('peng-switch-build-42',SHA),(TAG,'main'),('peng-motionwallpaper-build-0',SHA),
                         ('peng-motionwallpaper-build-1',SHA),('peng-motionwallpaper-build-2',SHA),
-                        ('peng-motionwallpaper-build-3',SHA),
+                        ('peng-motionwallpaper-build-3',SHA),('peng-motionwallpaper-build-4',SHA),
                         (TAG,'9986a3449d09c0ac2a777a786c2886a2ca6ab806'),
                         (TAG,'19b4193d2191346fc389a87b447323c178e629fa'),
                         (TAG,'9886ed8ce9aeda48b05593f7f6d2468514408d4b')):

@@ -1,12 +1,16 @@
 # 鹏的动态壁纸 · MotionWallpaper
 
-独立插件 **PengMotionWallpaper 0.1.3 / build 4 本地修复候选版**，作者 **鹏gg**。不是 PengVideo / PengSwitch 的合并版，不读取或迁移旧插件配置，不修改其他项目。包标识 `com.penggg.motionwallpaper`；与 `com.penggg.lockvideo`、`com.penggg.videowallpaper` 冲突，避免重叠 hook。
+独立插件 **PengMotionWallpaper 0.1.4 / build 5 本地修复候选版**，作者 **鹏gg**。不是 PengVideo / PengSwitch 的合并版，不读取或迁移旧插件配置，不修改其他项目。包标识 `com.penggg.motionwallpaper`；与 `com.penggg.lockvideo`、`com.penggg.videowallpaper` 冲突，避免重叠 hook。
 
-## 0.1.3 / build 4 候选范围与用户证据
+## 0.1.4 / build 5 候选范围与证据边界
+
+本候选仅针对当前 gate5 共因，将音频中断与 visual 宿主准入分离。Begin 仅静音、pause，不调用 play，不强抢 audio category；无有效 End 时仅保留/尝试静态帧，绝不强制恢复动态播放。R1 正常 asset-ready 立即进入 player，不预生成 poster；正常启动后才 Began 时可能没有可用像素，静态尝试也可能失败。mount、owner/lifecycle、遮挡的真机根因均未确诊；R2 取消和资源回收结果未知，不能声称六背景已经全修好。
+
+本地抽取/模型测试不是 AVFoundation、ARC 时序、设备显示或发行验收。0.1.3 / build4 已有正式发布及其验收记录原样保留；此候选不替代旧正式验收。
 
 **0.1.2 / build3 用户真机仍无视频。** 已有只读诊断证明注入、启动、配置及已选媒体的文件检查正常；设置前台时 `home` 可见但不合资格。**设置前台快照不能独立确诊实际桌面前台的失败谓词，更不能确诊六场景的共同原因。** 通知卡片、操作、清除场景各自关闭的状态也不能改写成六场景已启用。文件可读不等于视频已显示，挂载结构通过不等于像素已呈现。
 
-本候选限定为：修正非当前/不合资格 controller 条件性抢占当前 owner 的路径，并增强 v2 只读诊断中的资格/挂载拒绝理由、场景19..23状态、decoder上限及固定64条内存事件历史；不将诊断增强本身写成显示故障修复完成。**未实现或验证未知 iOS16.3 同root挂点，不宣称用户“视频覆盖系统壁纸”的优先要求已经真机修好，也未确诊共同根因。**
+既有0.1.3中的非当前/不合资格 controller 条件性抢占修正及 v2 只读诊断保持不变；它们不是本候选新增或真机确诊的证据。**未实现或验证未知 iOS16.3 同root挂点，不宣称用户“视频覆盖系统壁纸”的优先要求已经真机修好，也未确诊共同根因。**
 
 布局安全门继续保持 **`nativeWallpaper < video < foreground`**（前景包括桌面图标、锁屏时间与通知、控制中心按钮），只接受已有可证明的锚点、同父分支、顺序、覆盖、geometry及scene/screen安全路径。layout变化后仍须重新核验；未知布局明确拒绝并退回原生，不用全局顶窗、任意最大zPosition、全窗遍历或无证据私有selector绕过安全门。装饰view不接收触控；关闭、切换、锁/熄屏按原状态机移除/暂停，不永久改变原生层。
 
@@ -14,7 +18,7 @@
 
 真机仍须覆盖：相册与文件各自导入、真实缩略图与复用/删除后的列表正确性、选择及预览、开关切换后离开/返回、终止并重开设置、SpringBoard重载后读取、导入失败/取消、跨场景删除引用，以及六场景实际显隐、覆盖顺序、交互、播放/暂停和音频路由。静态/合成数据/源码门禁不等于这些验收。
 
-公开的 `0.1.0 / build1`、tag `peng-motionwallpaper-build-1`、commit `9986a3449d09c0ac2a777a786c2886a2ca6ab806`，`0.1.1 / build2`、tag `peng-motionwallpaper-build-2`、commit `19b4193d2191346fc389a87b447323c178e629fa`，以及 **`0.1.2 / build3`、tag `peng-motionwallpaper-build-3`、commit `9886ed8ce9aeda48b05593f7f6d2468514408d4b`** 和所有既有资产永久不可变：不移动tag，不覆盖或补写旧release。本候选拟固定 `0.1.3`、bundle build `4`、新tag `peng-motionwallpaper-build-4`，不随Actions run number漂移。**本轮仅隔离本地元数据/源码和验证，禁止网络preflight、upload、seal、dispatch、Actions、tag/Release及整包编译。全源最终SHA及本地门禁结论以外部验收报告为准；本README不构成整体PASS或发布授权。** 未来发布模板不表示取得授权或新tag/资产已存在。
+公开的 `0.1.0 / build1`、tag `peng-motionwallpaper-build-1`、commit `9986a3449d09c0ac2a777a786c2886a2ca6ab806`，`0.1.1 / build2`、tag `peng-motionwallpaper-build-2`、commit `19b4193d2191346fc389a87b447323c178e629fa`，以及 **`0.1.2 / build3`、tag `peng-motionwallpaper-build-3`、commit `9886ed8ce9aeda48b05593f7f6d2468514408d4b`** 和所有既有资产永久不可变：不移动tag，不覆盖或补写旧release。本候选拟固定 `0.1.4`、bundle build `5`、新tag `peng-motionwallpaper-build-5`，不随Actions run number漂移。**本轮仅隔离本地元数据/源码和验证，禁止网络preflight、upload、seal、dispatch、Actions、tag/Release及整包编译。全源最终SHA及本地门禁结论以外部验收报告为准；本README不构成整体PASS或发布授权。** 用户已明确选择“授权双包”，允许在最终门禁和父级独立审核通过后公开到 Jsxl-png/ji-shi-xing-le，作为普通 rootless + 原生 RootHide 实验预发行；此授权不等于本轮已通过、source approval、工具授权或正式封存，亦不允许私人媒体或修改旧tag/assets。
 
 ## v2 只读诊断边界
 
@@ -79,7 +83,7 @@ gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$SCHEME" SDKVERSION=1
 打包后严格照工作流做所有权规范化、固定 Icon URL，然后验收：
 
 ```sh
-python3 verify_deb.py packages/PACKAGE.deb --scheme "$SCHEME" --store-icon /tmp/PengMotionWallpaper-icon.png --expected-tag peng-motionwallpaper-build-4
+python3 verify_deb.py packages/PACKAGE.deb --scheme "$SCHEME" --store-icon /tmp/PengMotionWallpaper-icon.png --expected-tag peng-motionwallpaper-build-5
 ```
 
 `verify_deb.py` 不运行包内代码，不依赖 lipo/otool；读取 ar/tar，检查控制元数据、完整文件白名单、0:0/权限、所有自有 Mach-O 双切片、新 ABI/min15/加载命令/方案依赖，以及 Info、filter、入口、只读 profile、原创图标逐字节一致。包内链接成功、libSandy 返回成功、静态验证通过，均不能代替真机 token 消费、素材读取、导入/删除、音频路由、性能或六场景交互测试。
@@ -96,9 +100,9 @@ python3 verify_deb.py packages/PACKAGE.deb --scheme "$SCHEME" --store-icon /tmp/
 
 公开入口仍为 `workflow_dispatch publish=true`（默认 `false`），或完成源码/运行时审核、远端逐字核验后，最终 `main` 提交的 `[motionwallpaper-reviewed-release]` 标记；push 的 head commit 必须精确等于 `github.sha`。普通 push 不公开发布。仅 release job 有 `contents: write`，必须等双原生 build 及 validate-dual 成功，并重新严格汇总/验包。
 
-`RELEASE_TAG=peng-motionwallpaper-build-4` 拟固定绑定 `0.1.3 / build4`，不取Actions run number。发布allowlist仅接受该新tag，并拒绝将历史build1/build2/build3 commit当作新候选提交；旧0.1.2/tag `peng-motionwallpaper-build-3`不变。资产仅四个：
-- `com.penggg.motionwallpaper_0.1.3_iphoneos-arm64.deb`
-- `com.penggg.motionwallpaper_0.1.3_iphoneos-arm64e.deb`
+`RELEASE_TAG=peng-motionwallpaper-build-5` 拟固定绑定 `0.1.4 / build5`，不取Actions run number。发布allowlist仅接受该新tag，并拒绝将历史build1/build2/build3 commit当作新候选提交；build4 tag 亦明确拒绝，已有0.1.3正式发布及其验收保留；旧0.1.2/tag `peng-motionwallpaper-build-3`不变。资产仅四个：
+- `com.penggg.motionwallpaper_0.1.4_iphoneos-arm64.deb`
+- `com.penggg.motionwallpaper_0.1.4_iphoneos-arm64e.deb`
 - `PengMotionWallpaper-icon.png`
 - `SHA256SUMS`（精确覆盖两个 DEB 与 PNG）
 

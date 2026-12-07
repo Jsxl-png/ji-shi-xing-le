@@ -1,0 +1,6 @@
+.theos/
+packages/
+release/
+__pycache__/
+prefs/icon*.png
+IconDance-icon.png

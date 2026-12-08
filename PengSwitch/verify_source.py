@@ -4,14 +4,19 @@ if not __debug__:
     raise RuntimeError('Validation refuses Python optimization; assertions are mandatory')
 
 import argparse, pathlib, plistlib, re
-from verify_features023 import (SCHEMES, SOURCE_ICON, REAL_USER_PATHS, DESCRIPTION, VALIDATION_SCOPE, variant_contract,
-                                verify_entry, verify_profile, verify as verify_features023)
+from verify_features026 import (SCHEMES, SOURCE_ICON, REAL_USER_PATHS, DESCRIPTION23 as DESCRIPTION, VALIDATION_SCOPE, variant_contract,
+                                verify_entry, verify_profile)
+import verify_final026 as final026
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--scheme', choices=SCHEMES, default='rootless')
+parser.add_argument('source', nargs='?', type=pathlib.Path)
+parser.add_argument('--root', type=pathlib.Path)
+parser.add_argument('--baseline-preflight', action='store_true', help='reviewed23 offline preflight ONLY, never final026 PASS')
 args = parser.parse_args()
 scheme = args.scheme
 contract = variant_contract(scheme)
-root = pathlib.Path(__file__).resolve().parent
+root = args.root or args.source or pathlib.Path(__file__).resolve().parent
+root = final026.clean_root(root)
 
 def plist(name):
     return plistlib.loads((root / name).read_bytes())
@@ -21,8 +26,8 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.5'
-assert info['CFBundleVersion'] == '8'
+assert info['CFBundleShortVersionString'] == '0.2.6'
+assert info['CFBundleVersion'] == '9'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
 verify_entry(entry, scheme)
@@ -90,10 +95,10 @@ assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.5' in control and ('Architecture: ' + contract['architecture']) in control
+assert 'Version: 0.2.6' in control and ('Architecture: ' + contract['architecture']) in control
 assert len([x for x in control if x.startswith('Architecture:')]) == 1, 'One native scheme-specific package architecture'
 assert 'Author: 鹏gg' in control
-assert any(x.startswith('Description: ' + DESCRIPTION) for x in control), 'Chinese package description'
+assert any(x == 'Description: ' + DESCRIPTION for x in control), 'Exact Chinese final23 package description'
 filt = plist('PengSwitch.plist')
 assert filt['Filter']['Bundles'] == ['com.apple.UIKit']
 for name in ['Makefile', 'prefs/Makefile']:
@@ -141,5 +146,5 @@ for variant, filename in [('rootless', 'libsandy.tbd'), ('roothide', 'libsandy-r
     assert interface == expected, ('Exact scheme-specific link-only interface', filename)
 icons = [x for x in control if x.startswith('Icon:')]
 assert icons == ([] if scheme == 'roothide' else ['Icon: ' + SOURCE_ICON]), 'Source Icon: rootless file fallback, RootHide absent'
-verify_features023(root)
-print(f'PASS ({VALIDATION_SCOPE}): 0.2.5 {scheme} prepared source, native dual-architecture target iOS15/SDK16.5, exact profile/interface/entry contracts; static only, no UIKit/device or native-build claim.')
+final026.verify(root, scheme, args.baseline_preflight)
+print(f'PASS ({"UNBOUND_REVIEWED23_PREFLIGHT_NOT_FINAL026" if args.baseline_preflight else "FINAL026_BOUND_SOURCE"}): 0.2.6 {scheme} prepared source, native dual-architecture target iOS15/SDK16.5, exact profile/interface/entry contracts; static only, no UIKit/device or native-build claim.')

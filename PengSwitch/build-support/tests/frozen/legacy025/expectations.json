@@ -1,0 +1,29 @@
+{
+  "status": "PREPARED_NOT_EXECUTED",
+  "gate": "media final artifact plus parent finalAUTH required before final direct CLI and complete run",
+  "old_expected": {
+    "source": 31,
+    "package": 58,
+    "roothide": 44,
+    "tracks_source": 84,
+    "tracks_binary_archive": 529,
+    "final17_source": 67,
+    "final17_binary": 104,
+    "direct024_preserved": 12,
+    "external_import": 36,
+    "prefs025": 22,
+    "runtime025": 31,
+    "total": 1018
+  },
+  "new_expected_formula": "64 direct-source mutation negatives (4 groups x16) + 32 pure-specification boundary negatives + 12 transaction model failure negatives (4 slots x3 failure stages) =108",
+  "new_negative_expected": 108,
+  "all_negative_expected": 1126,
+  "source_negative_groups": ["format_and_budgets_16", "bounded_io_16", "heic_normalization_16", "transaction_thumbnail_and_preservation_16"],
+  "positive_controls": "unmodified final source passes strict contracts and exact ledgers; direct live CLI and source CLI; 4 slots x HEIC normalization transaction model; PNG/JPEG/HEIC/HEIF/GIF boundary models; both fresh schemes prepare twice and source",
+  "models_are_not_ImageIO_execution": true,
+  "HEIC_real_device_verified": false,
+  "compilation": false,
+  "seal": false,
+  "upload": false,
+  "CI": false
+}

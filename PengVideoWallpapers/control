@@ -1,0 +1,11 @@
+Package: com.penggg.videowallpapers
+Name: 鹏的视频壁纸
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Experimental independently configurable lock and home video wallpapers. Disabled by default.
+Maintainer: 鹏gg
+Author: 鹏gg; Eneko contributors kissalexandra and NSSpiral
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000), preferenceloader, firmware (>= 15.0)
+Icon: file:///var/jb/Library/PreferenceBundles/PengVideoWallpapersPrefs.bundle/icon.png
+Homepage: https://github.com/Jsxl-png/ji-shi-xing-le

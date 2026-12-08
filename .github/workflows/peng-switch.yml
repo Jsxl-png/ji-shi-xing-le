@@ -36,6 +36,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned offline regression dependency
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: 'Pillow==11.0.0'
+          python3 -B -c 'import PIL; from PIL import Image; assert PIL.__version__ == "11.0.0"; print("Pillow", PIL.__version__)'
       - name: Admit actual final bytes before any native work
         working-directory: PengSwitch
         run: |

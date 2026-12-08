@@ -10,24 +10,32 @@
 
 #import "PSGlobalAccess.h"
 #import "PSVideoThemes.h"
+#import "PSSimpleThemes.h"
+#import "PSRingMorphTheme.h"
 
 // Header-only API shared by the injected runtime and Preferences preview.
-// Only theme 09 changes its decoration geometry; never resize the native control.
+// Themes 03/04/05 and 09 use 64pt decoration; never resize the native control.
+static inline BOOL PSIsEye345Theme(NSString *theme) {
+    return [@[@"sharingan3",@"mangekyo3",@"mangekyo6"] containsObject:theme];
+}
 static inline BOOL PSUsesWideTrack(NSString *theme) {
-    return [theme isEqualToString:@"v_susanoonight"];
+    return PSIsEye345Theme(theme) || [theme isEqualToString:@"v_susanoonight"];
 }
 static inline BOOL PSKeepsCustomAppearance(NSString *theme) {
-    return PSUsesWideTrack(theme) || [theme isEqualToString:@"v_mintflow"];
+    return PSIsRingMorphTheme(theme) || PSIsSimpleTheme(theme) || PSUsesWideTrack(theme) || [theme isEqualToString:@"v_mintflow"] ||
+        [theme isEqualToString:@"v_voidvortex"] || [theme isEqualToString:@"v_suntrailbear"];
 }
 static inline CGSize PSTrackSizeForTheme(NSString *theme) {
     return CGSizeMake(PSUsesWideTrack(theme) ? 64 : 51,31);
 }
 
 static inline NSArray<NSString *> *PSThemeNames(void) {
-    return [@[@"purple", @"blue", @"sharingan3", @"mangekyo3", @"mangekyo6", @"liquid27", @"susanoo", @"nightguy"] arrayByAddingObjectsFromArray:PSVideoThemeNames()];
+    return [[@[@"purple", @"blue", @"sharingan3", @"mangekyo3", @"mangekyo6", @"liquid27", @"susanoo", @"nightguy"] arrayByAddingObjectsFromArray:[PSVideoThemeNames() arrayByAddingObjectsFromArray:PSSimpleThemeNames()]] arrayByAddingObject:@"v_ringmorph"];
 }
 // Retained special tracks plus eight video-inspired scenes own vector energy loops.
 static inline NSString *PSTrackMotionKind(NSString *theme) {
+    if (PSIsRingMorphTheme(theme)) return @"video.ringmorph";
+    if (PSIsSimpleTheme(theme)) return PSSimpleMotionKind(theme);
     if ([theme isEqualToString:@"sharingan3"]) return @"chakra";
     if ([theme isEqualToString:@"mangekyo3"]) return @"triblade";
     if ([theme isEqualToString:@"mangekyo6"]) return @"electric";
@@ -42,16 +50,21 @@ static inline NSString *PSTrackMotionKind(NSString *theme) {
     if ([theme isEqualToString:@"v_nebula"]) return @"video.nebula";
     if ([theme isEqualToString:@"v_icecrystal"]) return @"video.ice";
     if ([theme isEqualToString:@"v_mintflow"]) return @"video.flow";
+    if ([theme isEqualToString:@"v_voidvortex"]) return @"video.voidvortex";
+    if ([theme isEqualToString:@"v_suntrailbear"]) return @"video.suntrailblue";
     return nil;
 }
 static inline NSDictionary<NSString *, NSString *> *PSThemeDisplayNames(void) {
     NSMutableDictionary *names=[@{
         @"purple":@"写轮风·紫", @"blue":@"写轮风·蓝",
-        @"sharingan3":@"写轮眼·三勾玉", @"mangekyo3":@"万花筒·三刃", @"mangekyo6":@"万花筒·六芒",
+        @"sharingan3":@"曲刃·赤瞳", @"mangekyo3":@"圆瓣·万花筒", @"mangekyo6":@"斜翼·万花筒",
         @"liquid27":@"iOS 27 · 液态玻璃",
         @"susanoo":@"须佐", @"nightguy":@"夜凯"
     } mutableCopy];
     [names addEntriesFromDictionary:PSVideoThemeDisplayNames()];
+    [names addEntriesFromDictionary:PSSimpleThemeDisplayNames()];
+    names[@"v_ringmorph"]=@"双环流转";
+    names[@"v_suntrailbear"]=@"蓝熊·一眠一醒";
     return [names copy];
 }
 static inline NSDictionary *PSReadPreferences(void) {
@@ -87,6 +100,7 @@ static inline UIColor *PSColor(CGFloat r, CGFloat g, CGFloat b) {
     return [UIColor colorWithRed:r green:g blue:b alpha:1];
 }
 static inline NSArray<UIColor *> *PSPalette(NSString *theme) {
+    if (PSIsRingMorphTheme(theme)) return @[PSRingMorphTrackColor(YES),PSRingMorphTrackColor(YES)];
     if (PSIsVideoTheme(theme)) return PSVideoThemePalette(theme,YES);
     if ([theme isEqualToString:@"blue"]) return @[PSColor(.10,.36,.96), PSColor(.24,.91,1)];
     if ([theme isEqualToString:@"red"]) return @[PSColor(.69,.04,.21), PSColor(1,.43,.30)];
@@ -113,7 +127,360 @@ static inline NSArray<UIColor *> *PSPalette(NSString *theme) {
 
 // Original small vector artwork. No bundled assets or third-party artwork.
 // Track is 51 x 31 pt, thumb is 27 x 27 pt; callers may scale proportionally.
+// 04:12 frozen six-eye SVGs. Coordinates remain circular 27pt; only track
+// x coordinates were widened by the reference generator. No old eye helper runs.
+static inline NSUInteger PSEye345Number(NSString *theme) {
+    return [theme isEqualToString:@"sharingan3"] ? 3u : ([theme isEqualToString:@"mangekyo3"] ? 4u : 5u);
+}
+static inline UIColor *PSEye345Color(unsigned rgb, CGFloat alpha) {
+    return [UIColor colorWithRed:((rgb>>16)&255)/255.0 green:((rgb>>8)&255)/255.0 blue:(rgb&255)/255.0 alpha:alpha];
+}
+static inline UIBezierPath *PSEye345SilhouettePath(NSUInteger number, BOOL on, NSUInteger part) {
+    CGMutablePathRef p=CGPathCreateMutable();
+    if (number==3 && on==NO && part==0) { // frozen SVG 3-off path 0
+        CGPathMoveToPoint(p,NULL,-8.8,5.8);
+        CGPathAddCurveToPoint(p,NULL,-10,-0.8,-5.8,-8.8,1.1,-9.2);
+        CGPathAddCurveToPoint(p,NULL,-2.1,-6.8,-3.8,-4.5,-2.6,-2.2);
+        CGPathAddCurveToPoint(p,NULL,-0.6,0.4,4.5,-1.3,7.9,-5.1);
+        CGPathAddCurveToPoint(p,NULL,7.4,0.6,3.8,6.8,-1.8,8.7);
+        CGPathAddCurveToPoint(p,NULL,0.2,5.4,0.1,3.3,-2.2,2.9);
+        CGPathAddCurveToPoint(p,NULL,-4.6,2.3,-6.5,3.9,-8.8,5.8);
+        CGPathCloseSubpath(p);
+    }
+    if (number==3 && on==NO && part==1) { // frozen SVG 3-off path 1
+        CGPathMoveToPoint(p,NULL,-7.1,1.5);
+        CGPathAddQuadCurveToPoint(p,NULL,-6.9,-4.5,-2,-6.9);
+        CGPathAddQuadCurveToPoint(p,NULL,-4.7,-3.7,-4.6,-1);
+        CGPathCloseSubpath(p);
+    }
+    if (number==3 && on==YES && part==0) { // frozen SVG 3-on path 0
+        CGPathMoveToPoint(p,NULL,-9,-5.8);
+        CGPathAddLineToPoint(p,NULL,-6.1,-8.6);
+        CGPathAddLineToPoint(p,NULL,-5.8,-6.3);
+        CGPathAddLineToPoint(p,NULL,-3.5,-7.6);
+        CGPathAddLineToPoint(p,NULL,-3.8,-4.7);
+        CGPathAddLineToPoint(p,NULL,-1.3,-5.2);
+        CGPathAddLineToPoint(p,NULL,-2.8,-1.8);
+        CGPathAddCurveToPoint(p,NULL,-5.7,-1.2,-7.9,-2.2,-9,-5.8);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,9,5.8);
+        CGPathAddLineToPoint(p,NULL,6.1,8.6);
+        CGPathAddLineToPoint(p,NULL,5.8,6.3);
+        CGPathAddLineToPoint(p,NULL,3.5,7.6);
+        CGPathAddLineToPoint(p,NULL,3.8,4.7);
+        CGPathAddLineToPoint(p,NULL,1.3,5.2);
+        CGPathAddLineToPoint(p,NULL,2.8,1.8);
+        CGPathAddCurveToPoint(p,NULL,5.7,1.2,7.9,2.2,9,5.8);
+        CGPathCloseSubpath(p);
+    }
+    if (number==3 && on==YES && part==1) { // frozen SVG 3-on path 1
+        CGPathMoveToPoint(p,NULL,-7.8,6.7);
+        CGPathAddQuadCurveToPoint(p,NULL,-7.9,1.4,-3.3,0.7);
+        CGPathAddLineToPoint(p,NULL,-4.8,3.8);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,7.8,-6.7);
+        CGPathAddQuadCurveToPoint(p,NULL,7.9,-1.4,3.3,-0.7);
+        CGPathAddLineToPoint(p,NULL,4.8,-3.8);
+        CGPathCloseSubpath(p);
+    }
+    if (number==4 && on==NO && part==0) { // frozen SVG 4-off path 0
+        CGPathMoveToPoint(p,NULL,0,-10);
+        CGPathAddCurveToPoint(p,NULL,5.5,-8,7.5,-4.6,6.3,0);
+        CGPathAddCurveToPoint(p,NULL,7.5,4.6,5.5,8,0,10);
+        CGPathAddCurveToPoint(p,NULL,-5.5,8,-7.5,4.6,-6.3,0);
+        CGPathAddCurveToPoint(p,NULL,-7.5,-4.6,-5.5,-8,0,-10);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,0,-7.7);
+        CGPathAddCurveToPoint(p,NULL,-2.4,-5.6,-3.7,-4.5,-3.1,-2.5);
+        CGPathAddLineToPoint(p,NULL,-1,-3.6);
+        CGPathAddLineToPoint(p,NULL,1,-3.6);
+        CGPathAddLineToPoint(p,NULL,3.1,-2.5);
+        CGPathAddCurveToPoint(p,NULL,3.7,-4.5,2.4,-5.6,0,-7.7);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,0,7.7);
+        CGPathAddCurveToPoint(p,NULL,2.4,5.6,3.7,4.5,3.1,2.5);
+        CGPathAddLineToPoint(p,NULL,1,3.6);
+        CGPathAddLineToPoint(p,NULL,-1,3.6);
+        CGPathAddLineToPoint(p,NULL,-3.1,2.5);
+        CGPathAddCurveToPoint(p,NULL,-3.7,4.5,-2.4,5.6,0,7.7);
+        CGPathCloseSubpath(p);
+    }
+    if (number==4 && on==YES && part==0) { // frozen SVG 4-on path 0
+        CGPathMoveToPoint(p,NULL,-2.3,-3.7);
+        CGPathAddCurveToPoint(p,NULL,-7.2,-3.2,-8.2,-5.3,-6.9,-7.4);
+        CGPathAddCurveToPoint(p,NULL,-5.4,-9.6,-2.1,-8.5,-1.1,-5.3);
+        CGPathAddLineToPoint(p,NULL,0,-3.7);
+        CGPathAddLineToPoint(p,NULL,1.1,-5.3);
+        CGPathAddCurveToPoint(p,NULL,2.1,-8.5,5.4,-9.6,6.9,-7.4);
+        CGPathAddCurveToPoint(p,NULL,8.2,-5.3,7.2,-3.2,2.3,-3.7);
+        CGPathAddQuadCurveToPoint(p,NULL,0,-2.4,-2.3,-3.7);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,3.7,-2.3);
+        CGPathAddCurveToPoint(p,NULL,3.2,-7.2,5.3,-8.2,7.4,-6.9);
+        CGPathAddCurveToPoint(p,NULL,9.6,-5.4,8.5,-2.1,5.3,-1.1);
+        CGPathAddLineToPoint(p,NULL,3.7,0);
+        CGPathAddLineToPoint(p,NULL,5.3,1.1);
+        CGPathAddCurveToPoint(p,NULL,8.5,2.1,9.6,5.4,7.4,6.9);
+        CGPathAddCurveToPoint(p,NULL,5.3,8.2,3.2,7.2,3.7,2.3);
+        CGPathAddQuadCurveToPoint(p,NULL,2.4,0,3.7,-2.3);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,2.3,3.7);
+        CGPathAddCurveToPoint(p,NULL,7.2,3.2,8.2,5.3,6.9,7.4);
+        CGPathAddCurveToPoint(p,NULL,5.4,9.6,2.1,8.5,1.1,5.3);
+        CGPathAddLineToPoint(p,NULL,0,3.7);
+        CGPathAddLineToPoint(p,NULL,-1.1,5.3);
+        CGPathAddCurveToPoint(p,NULL,-2.1,8.5,-5.4,9.6,-6.9,7.4);
+        CGPathAddCurveToPoint(p,NULL,-8.2,5.3,-7.2,3.2,-2.3,3.7);
+        CGPathAddQuadCurveToPoint(p,NULL,0,2.4,2.3,3.7);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,-3.7,2.3);
+        CGPathAddCurveToPoint(p,NULL,-3.2,7.2,-5.3,8.2,-7.4,6.9);
+        CGPathAddCurveToPoint(p,NULL,-9.6,5.4,-8.5,2.1,-5.3,1.1);
+        CGPathAddLineToPoint(p,NULL,-3.7,0);
+        CGPathAddLineToPoint(p,NULL,-5.3,-1.1);
+        CGPathAddCurveToPoint(p,NULL,-8.5,-2.1,-9.6,-5.4,-7.4,-6.9);
+        CGPathAddCurveToPoint(p,NULL,-5.3,-8.2,-3.2,-7.2,-3.7,-2.3);
+        CGPathAddQuadCurveToPoint(p,NULL,-2.4,0,-3.7,2.3);
+        CGPathCloseSubpath(p);
+    }
+    if (number==5 && on==NO && part==0) { // frozen SVG 5-off path 0
+        CGPathMoveToPoint(p,NULL,-8.8,-4.8);
+        CGPathAddLineToPoint(p,NULL,-5,-8.3);
+        CGPathAddLineToPoint(p,NULL,-5,-5.6);
+        CGPathAddLineToPoint(p,NULL,0.3,-5.6);
+        CGPathAddLineToPoint(p,NULL,0.3,-8.9);
+        CGPathAddLineToPoint(p,NULL,5,-6.8);
+        CGPathAddLineToPoint(p,NULL,5,-2.7);
+        CGPathAddLineToPoint(p,NULL,1.8,-2.7);
+        CGPathAddLineToPoint(p,NULL,1.8,-3.7);
+        CGPathAddLineToPoint(p,NULL,-3.2,-3.7);
+        CGPathAddLineToPoint(p,NULL,-3.2,-0.8);
+        CGPathAddLineToPoint(p,NULL,-6,-0.8);
+        CGPathAddLineToPoint(p,NULL,-6,-4.8);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,8.8,4.8);
+        CGPathAddLineToPoint(p,NULL,5,8.3);
+        CGPathAddLineToPoint(p,NULL,5,5.6);
+        CGPathAddLineToPoint(p,NULL,-0.3,5.6);
+        CGPathAddLineToPoint(p,NULL,-0.3,8.9);
+        CGPathAddLineToPoint(p,NULL,-5,6.8);
+        CGPathAddLineToPoint(p,NULL,-5,2.7);
+        CGPathAddLineToPoint(p,NULL,-1.8,2.7);
+        CGPathAddLineToPoint(p,NULL,-1.8,3.7);
+        CGPathAddLineToPoint(p,NULL,3.2,3.7);
+        CGPathAddLineToPoint(p,NULL,3.2,0.8);
+        CGPathAddLineToPoint(p,NULL,6,0.8);
+        CGPathAddLineToPoint(p,NULL,6,4.8);
+        CGPathCloseSubpath(p);
+    }
+    if (number==5 && on==YES && part==0) { // frozen SVG 5-on path 0
+        CGPathMoveToPoint(p,NULL,-9.3,-1.9);
+        CGPathAddLineToPoint(p,NULL,-5.7,-7.4);
+        CGPathAddLineToPoint(p,NULL,-1.3,-9.3);
+        CGPathAddLineToPoint(p,NULL,-3.2,-4.6);
+        CGPathAddLineToPoint(p,NULL,-1.6,-3.4);
+        CGPathAddLineToPoint(p,NULL,-4,-2.8);
+        CGPathAddLineToPoint(p,NULL,-6.4,-4);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,2.5,-9.1);
+        CGPathAddLineToPoint(p,NULL,8.6,-4.7);
+        CGPathAddLineToPoint(p,NULL,9.4,0.2);
+        CGPathAddLineToPoint(p,NULL,5.9,-2.9);
+        CGPathAddLineToPoint(p,NULL,3.4,-1.7);
+        CGPathAddLineToPoint(p,NULL,3.2,-4.2);
+        CGPathAddLineToPoint(p,NULL,5.1,-5.2);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,8.2,5.1);
+        CGPathAddLineToPoint(p,NULL,2.6,9.4);
+        CGPathAddLineToPoint(p,NULL,-2.2,9);
+        CGPathAddLineToPoint(p,NULL,1.8,6.4);
+        CGPathAddLineToPoint(p,NULL,1.4,3.8);
+        CGPathAddLineToPoint(p,NULL,3.9,4.6);
+        CGPathAddLineToPoint(p,NULL,4.2,6.6);
+        CGPathCloseSubpath(p);
+        CGPathMoveToPoint(p,NULL,-6.1,7.5);
+        CGPathAddLineToPoint(p,NULL,-9.6,2.9);
+        CGPathAddLineToPoint(p,NULL,-5.1,3.4);
+        CGPathAddLineToPoint(p,NULL,-3.6,1.7);
+        CGPathAddLineToPoint(p,NULL,-2.9,4.1);
+        CGPathAddLineToPoint(p,NULL,-4.5,5);
+        CGPathCloseSubpath(p);
+    }
+    UIBezierPath *result=[UIBezierPath bezierPathWithCGPath:p]; CGPathRelease(p);
+    result.usesEvenOddFillRule=number==4 && !on; return result;
+}
+static inline UIBezierPath *PSEye345LanePath(NSUInteger number, BOOL on, NSUInteger i) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    // Horizontal widening is baked into track control points, NEVER the thumb.
+    const CGFloat w=64.0/51.0;
+    if (number==3) {
+        CGFloat y=7.5+i*8;
+        [p moveToPoint:CGPointMake(-4*w,y)];
+        if (on) {
+            [p addCurveToPoint:CGPointMake(25.5*w,y) controlPoint1:CGPointMake(6*w,y-5) controlPoint2:CGPointMake(15*w,y+5)];
+            [p addCurveToPoint:CGPointMake(55*w,y) controlPoint1:CGPointMake(36*w,y-5) controlPoint2:CGPointMake(46*w,y+5)];
+        } else [p addCurveToPoint:CGPointMake(55*w,y) controlPoint1:CGPointMake(12*w,y-4) controlPoint2:CGPointMake(34*w,y+4)];
+    } else {
+        CGFloat y=on ? 5+i*7 : 9+i*13;
+        const CGPoint off[]={{-5,0},{13,0},{23,3},{34,-2.5},{42,0},{56,0}};
+        const CGPoint lit[]={{-5,0},{6,0},{12,3},{18,-2},{24,2},{30,-3},{37,1},{44,0},{56,0}};
+        const CGPoint *v=on ? lit : off; NSUInteger count=on ? 9 : 6;
+        for (NSUInteger j=0;j<count;j++) {
+            CGPoint q=CGPointMake(v[j].x*w,y+v[j].y);
+            if (!j) [p moveToPoint:q]; else [p addLineToPoint:q];
+        }
+    }
+    return p;
+}
+static inline UIBezierPath *PSEye345PulsePath(BOOL on, CGFloat phase) {
+    // preview.js draw(), NOT the generator's pre-JS 51pt pulse: 8 / 11 vertices.
+    const CGPoint off[]={{-2,16},{14,16},{20,11},{27,19},{34,13},{40,18},{48,16},{67,16}};
+    const CGPoint lit[]={{-2,16},{10,16},{15,8},{20,23},{26,10},{32,19},{39,7},{45,23},{51,13},{57,16},{67,16}};
+    const CGPoint *v=on ? lit : off; NSUInteger count=on ? 11 : 8;
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    for (NSUInteger i=0;i<count;i++) {
+        CGFloat a=on ? .84+.16*sin(phase*3.6-i*.72) : .72+.28*sin(phase*2.3);
+        CGPoint q=CGPointMake(v[i].x,16+(v[i].y-16)*a);
+        if (!i) [p moveToPoint:q]; else [p addLineToPoint:q];
+    }
+    return p;
+}
+static inline UIBezierPath *PSEye345PulseRailPath(BOOL on) {
+    const CGPoint off[]={{-2,16},{11,16},{16,11},{21,19},{27,13},{32,18},{38,16},{54,16}};
+    const CGPoint lit[]={{-2,16},{8,16},{12,8},{16,23},{21,10},{26,19},{31,7},{36,23},{41,13},{46,16},{54,16}};
+    const CGPoint *v=on ? lit : off; NSUInteger count=on ? 11 : 8;
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    for (NSUInteger i=0;i<count;i++) {
+        CGPoint q=CGPointMake(v[i].x*64.0/51.0,v[i].y);
+        if (!i) [p moveToPoint:q]; else [p addLineToPoint:q];
+    }
+    return p;
+}
+static inline CGPoint PSEye345SparkCenter(BOOL on, NSUInteger i) {
+    const CGPoint off[]={{8,23},{33,8},{44,24}};
+    const CGPoint lit[]={{6,23},{15,7},{24,25},{35,7},{46,24}};
+    CGPoint p=on ? lit[i%5] : off[i%3]; p.x=p.x*64.0/51.0; return p;
+}
+static inline UIColor *PSEye345LaneColor(NSUInteger number, NSUInteger i) {
+    const unsigned curve[]={0xFF8799,0xFFE3C4,0xFF526E};
+    return PSEye345Color(number==3 ? curve[i%3] : (i%2 ? 0xFFD4E6 : 0xFF6F9D),1);
+}
+static inline NSArray<NSNumber *> *PSEye345Dash(NSUInteger number, BOOL on) {
+    return number==3 ? (on ? @[@11,@10,@6,@29] : @[@9,@51]) : (on ? @[@4,@6,@3,@12] : @[@20,@64]);
+}
+static inline CGFloat PSEye345LaneWidth(NSUInteger number, NSUInteger i) {
+    const CGFloat widths[]={1.2,1.04,.88}; return number==3 ? widths[i%3] : 1.05;
+}
+static inline CGFloat PSEye345Wave(CGFloat x) { return .5+.5*sin(x); }
+static inline void PSEye345LaneSample(NSUInteger number, BOOL on, NSUInteger i, CGFloat phase,
+                                     CGFloat *offset, CGFloat *opacity, CGFloat *length) {
+    if (number==3 && !on) {
+        *offset=-fmod(34+phase*10+i*2,74); *opacity=.32+.68*pow(PSEye345Wave(phase*2.5-i*2.094),2);
+    } else if (number==3) {
+        *offset=-fmod(phase*21+i*15+6*sin(phase*1.3+i),70); *opacity=.82+.18*PSEye345Wave(phase*2+i);
+    } else if (!on) {
+        *offset=-fmod(34+phase*11+i*5,88); *opacity=.45+.55*pow(PSEye345Wave(phase*2.1-i*3.14),2);
+    } else {
+        *offset=-fmod(phase*22+i*8+5*sin(phase*2+i*.8),30); *opacity=.8+.2*PSEye345Wave(phase*2+i);
+    }
+    *length=20+8*PSEye345Wave(phase*2.1-i*3.14);
+}
+// OFF 4 uses two trimmed copies rather than relying on animated lineDashPattern.
+// Both have exactly the same six-point polyline; native trim properties are used.
+// Varying strokeStart/End retains the prototype's 20..28pt long-segment relay.
+static inline CGFloat PSEye345FoldLength(void) {
+    const CGFloat w=64.0/51.0;
+    return 18*w+hypot(10*w,3)+hypot(11*w,5.5)+hypot(8*w,2.5)+14*w;
+}
+static inline void PSEye345FoldTrim(NSUInteger i, NSUInteger copy, CGFloat phase,
+                                   CGFloat *start, CGFloat *end, CGFloat *opacity) {
+    CGFloat offset,alpha,length; PSEye345LaneSample(4,NO,i,phase,&offset,&alpha,&length);
+    CGFloat total=PSEye345FoldLength(),a=-offset+(NSInteger)copy*(length+64),b=a+length;
+    // copy 0 covers the leading segment; copy 1 represents its previous repeat.
+    if (copy) { a=-offset-(length+64); b=a+length; }
+    *start=MIN(1,MAX(0,a/total)); *end=MIN(1,MAX(0,b/total));
+    *opacity=b>0 && a<total ? alpha : 0;
+}
+static inline UIColor *PSEye345TrackColor(NSString *theme, BOOL on) {
+    return PSEye345Color(on ? (PSEye345Number(theme)==5 ? 0x70241C : 0x521325) : 0x291019,1);
+}
+static inline void PSEye345DrawTrackArt(CGContextRef c, NSUInteger number, BOOL on) {
+    UIBezierPath *rim=[UIBezierPath bezierPathWithRoundedRect:CGRectMake(2,2,60,27) cornerRadius:13.5];
+    [PSEye345Color(0xFFB09B,.22) setStroke]; rim.lineWidth=.65; [rim stroke];
+    if (number!=5) {
+        NSUInteger count=number==3 ? 3u : (on ? 4u : 2u);
+        for (NSUInteger i=0;i<count;i++) {
+            UIBezierPath *p=PSEye345LanePath(number,on,i); UIColor *color=PSEye345LaneColor(number,i);
+            p.lineCapStyle=kCGLineCapRound; p.lineJoinStyle=kCGLineJoinRound;
+            [[color colorWithAlphaComponent:.13] setStroke]; p.lineWidth=.5; [p stroke];
+            CGFloat offset,opacity,length; PSEye345LaneSample(number,on,i,0,&offset,&opacity,&length);
+            NSArray *dash=PSEye345Dash(number,on); CGFloat d[4];
+            for (NSUInteger k=0;k<dash.count;k++) d[k]=[dash[k] doubleValue];
+            if (number==4 && !on) d[0]=length;
+            [p setLineDash:d count:dash.count phase:offset];
+            [[color colorWithAlphaComponent:opacity] setStroke]; p.lineWidth=PSEye345LaneWidth(number,i); [p stroke];
+        }
+    } else {
+        UIBezierPath *rail=PSEye345PulseRailPath(on); rail.lineCapStyle=kCGLineCapRound; rail.lineJoinStyle=kCGLineJoinRound;
+        [PSEye345Color(0xFF9865,.15) setStroke]; rail.lineWidth=.6; [rail stroke];
+        rail=PSEye345PulsePath(on,0); rail.lineCapStyle=kCGLineCapRound; rail.lineJoinStyle=kCGLineJoinRound;
+        CGFloat alpha=on ? .75+.25*PSEye345Wave(0) : .48+.44*PSEye345Wave(0);
+        [PSEye345Color(0xFF9865,alpha) setStroke]; rail.lineWidth=on ? 1.3 : 1.15; [rail stroke];
+        if (on) { CGFloat dash[]={5,18}; [rail setLineDash:dash count:2 phase:0]; [PSEye345Color(0xFFE6BC,1) setStroke]; rail.lineWidth=.48; [rail stroke]; }
+        for (NSUInteger i=0;i<(on ? 5u : 3u);i++) {
+            CGFloat flash=pow(PSEye345Wave(-(CGFloat)i*(on ? 1.1 : 2.094)),on ? 4 : 2),r=.6+.3*flash;
+            CGPoint q=PSEye345SparkCenter(on,i);
+            [PSEye345Color(0xFFE6BC,.25+.75*flash) setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(q.x-r,q.y-r,2*r,2*r)] fill];
+        }
+    }
+}
+static inline UIImage *PSEye345Image(NSString *theme, BOOL on, BOOL thumb, BOOL neutral) {
+    CGSize size=thumb ? CGSizeMake(27,27) : CGSizeMake(64,31);
+    UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat]; format.scale=2; format.opaque=NO;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGContextRef c=rc.CGContext; CGRect rect=(CGRect){CGPointZero,size};
+        [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:size.height/2] addClip];
+        if (!thumb) {
+            UIColor *top=PSEye345TrackColor(theme,on),*bottom=PSEye345Color(on ? (PSEye345Number(theme)==5 ? 0xB93524 : 0xAE2639) : 0x48202D,1);
+            CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
+            CGGradientRef gradient=CGGradientCreateWithColors(space,(__bridge CFArrayRef)@[(__bridge id)top.CGColor,(__bridge id)bottom.CGColor],NULL);
+            CGContextDrawLinearGradient(c,gradient,CGPointZero,CGPointMake(0,31),0); CGGradientRelease(gradient); CGColorSpaceRelease(space);
+            if (!neutral) PSEye345DrawTrackArt(c,PSEye345Number(theme),on);
+            return;
+        }
+        CGContextTranslateCTM(c,13.5,13.5);
+        const CGFloat radius[]={13.5,12.7,12.05}; const unsigned shell[]={0x100F16,0xC4A0A4,0x28212B};
+        for (NSUInteger i=0;i<3;i++) {
+            [PSEye345Color(shell[i],1) setFill]; CGFloat r=radius[i],y=i ? -.15 : 0;
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-r,y-r,2*r,2*r)] fill];
+        }
+        CGContextSaveGState(c); [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-10.8,-10.8,21.6,21.6)] addClip];
+        CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB(); CGFloat stops[]={0,.65,1};
+        CGGradientRef gradient=CGGradientCreateWithColors(space,(__bridge CFArrayRef)@[
+            (__bridge id)PSEye345Color(0xFF6370,1).CGColor,(__bridge id)PSEye345Color(0xE42B41,1).CGColor,(__bridge id)PSEye345Color(0xAA142B,1).CGColor],stops);
+        // SVG objectBoundingBox radialGradient cx=39%,cy=30%,r=50%, fx=cx,fy=cy.
+        CGContextDrawRadialGradient(c,gradient,CGPointMake(-2.376,-4.32),0,CGPointMake(-2.376,-4.32),10.8,kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(gradient); CGColorSpaceRelease(space); CGContextRestoreGState(c);
+        [PSEye345Color(0xFF6975,.38) setStroke]; UIBezierPath *ring=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-10.7,-10.7,21.4,21.4)]; ring.lineWidth=.35; [ring stroke];
+        if (neutral) return; // shell/iris only; live foreground supplies motif/pupils/glint
+        NSUInteger n=PSEye345Number(theme),count=n==3 ? 2u : 1u;
+        for (NSUInteger i=0;i<count;i++) {
+            [PSEye345Color(n==3 && !on && i==1 ? 0xEE243B : 0x100E14,1) setFill];
+            [PSEye345SilhouettePath(n,on,i) fill];
+        }
+        [PSEye345Color(0xEF273B,1) setFill]; [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-2.65,-2.65,5.3,5.3)] fill];
+        [PSEye345Color(0x0A0A10,1) setFill]; [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(-2.12,-2.12,4.24,4.24)] fill];
+        UIBezierPath *glint=[UIBezierPath bezierPath]; [glint moveToPoint:CGPointMake(-8.5,-7.6)];
+        [glint addQuadCurveToPoint:CGPointMake(5.6,-9.6) controlPoint:CGPointMake(-2,-12.6)];
+        [PSEye345Color(0xFFB3BA,.55) setStroke]; glint.lineWidth=.45; glint.lineCapStyle=kCGLineCapRound; [glint stroke];
+    }];
+}
+
 static inline UIImage *PSThemeImage(NSString *theme, BOOL on, BOOL thumb) {
+    if (PSIsEye345Theme(theme)) return PSEye345Image(theme,on,thumb,NO);
+    if (PSIsRingMorphTheme(theme)) return PSRingMorphImage(on,thumb,NO);
+    if (PSIsSimpleTheme(theme)) return PSSimpleImage(theme,on,thumb,NO);
     if (PSIsVideoTheme(theme)) return PSVideoThemeImage(theme,on,thumb);
     if (![PSThemeNames() containsObject:theme]) theme = @"purple";
     CGSize size = thumb ? CGSizeMake(27,27) : CGSizeMake(51,31);
@@ -587,7 +954,7 @@ static inline UIImage *PSResolvedImageWithOrigin(NSDictionary *preferences, BOOL
     NSString *theme=PSSelectedTheme(preferences);
     NSString *key=[NSString stringWithFormat:@"vector:%@:%d:%d",theme,on,thumb];
     UIImage *image=[PSImageCache() objectForKey:key];
-    if (!image) { image=PSThemeImage(theme,on,thumb); [PSImageCache() setObject:image forKey:key cost:51*31*16]; }
+    if (!image) { image=PSThemeImage(theme,on,thumb); [PSImageCache() setObject:image forKey:key cost:(PSIsEye345Theme(theme) && !thumb ? 64 : 51)*31*16]; }
     return image;
 }
 // Backwards-compatible entry point for static menu thumbnails and existing callers.

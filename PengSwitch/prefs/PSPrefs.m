@@ -453,6 +453,7 @@ static UIImage *PSThumbnail(NSString *path) {
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UISlider *> *thumbScaleSliders;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, UILabel *> *thumbScaleLabels;
 @property(nonatomic,strong) PSPreviewSwitch *previewSwitch;
+@property(nonatomic,strong) UIView *previewStage;
 @property(nonatomic,strong) NSLayoutConstraint *previewCenterXConstraint;
 @property(nonatomic,strong) NSLayoutConstraint *previewStageMinimumWidthConstraint;
 @property(nonatomic,strong) UILabel *previewStateLabel;
@@ -507,15 +508,15 @@ static UIImage *PSThumbnail(NSString *path) {
     [livePreview addArrangedSubview:[self label:@"开关预览" size:19 color:UIColor.whiteColor]];
     [livePreview addArrangedSubview:[self label:@"轻点 / 滑动 · 独立体验" size:11 color:UIColor.lightGrayColor]];
     // This non-clipping stage is the visual wrapper, not a second touch control.
-    UIView *previewStage = [UIView new]; previewStage.clipsToBounds = NO; [previewStage.heightAnchor constraintEqualToConstant:84].active = YES;
-    // At 1.12x, both endpoints of a 180% thumb fit inside 92 x 55 pt.
-    // Enable this width reservation only for theme 9; a 320 pt page provides 112 pt.
+    UIView *previewStage = [UIView new]; self.previewStage = previewStage; previewStage.clipsToBounds = NO; [previewStage.heightAnchor constraintEqualToConstant:104].active = YES;
+    // Reserve the legacy wide-stage minimum. updatePreviewLayout caps only the
+    // switch graphic to available width, including both independently sized thumbs.
     self.previewStageMinimumWidthConstraint = [previewStage.widthAnchor constraintGreaterThanOrEqualToConstant:92];
     self.previewSwitch = [[PSPreviewSwitch alloc] initWithFrame:CGRectMake(0, 0, 51, 31)];
     self.previewSwitch.translatesAutoresizingMaskIntoConstraints = NO;
-    // Retain the other fifteen previews' 1.6x baseline. Theme 9 uses 1.12x below;
-    // its extra visual track does not extend the underlying UISwitch hit region.
-    self.previewSwitch.transform = CGAffineTransformMakeScale(1.6, 1.6);
+    // Enlarge the switch graphic by 6/5; page typography and native bounds stay unchanged.
+    // Wide themes are centered/capped by updatePreviewLayout without changing hit regions.
+    self.previewSwitch.transform = CGAffineTransformMakeScale(1.92, 1.92);
     [self.previewSwitch setOn:YES animated:NO];
     [previewStage addSubview:self.previewSwitch];
     self.previewCenterXConstraint = [self.previewSwitch.centerXAnchor constraintEqualToAnchor:previewStage.centerXAnchor];
@@ -564,7 +565,7 @@ static UIImage *PSThumbnail(NSString *path) {
     [themes addArrangedSubview:self.themeSelectorButton];
     [themes addArrangedSubview:[self label:[NSString stringWithFormat:@"%lu 款原创 · 点选 ▾", (unsigned long)PSThemeNames().count] size:11 color:PSPurple()]];
     [self.stack addArrangedSubview:[self label:@"主题与素材实时应用于左侧预览；选择主题不清除自定义素材。缩略图仅显示首帧；系统开启“减弱动态效果”时，预览也会减少动画。" size:11 color:UIColor.lightGrayColor]];
-    self.wideTrackHintLabel = [self label:@"第 9 款仅加长视觉，延伸部分不增加点击区域，可能被宿主裁剪。" size:11 color:UIColor.lightGrayColor];
+    self.wideTrackHintLabel = [self label:@"加长主题仅扩展视觉，延伸部分不增加点击区域，可能被宿主裁剪。" size:11 color:UIColor.lightGrayColor];
     self.wideTrackHintLabel.hidden = YES; [self.stack addArrangedSubview:self.wideTrackHintLabel];
     UIStackView *motion = [self card]; [motion addArrangedSubview:[self label:@"动态细节" size:19 color:UIColor.whiteColor]];
     [self addToggle:@"continuous" title:@"持续动态" subtitle:@"开启后持续播放动态效果" to:motion];
@@ -726,13 +727,18 @@ static UIImage *PSThumbnail(NSString *path) {
     NSString *theme = PSSelectedTheme(self.previewSwitch.previewPreferences ?: self.prefs ?: @{});
     BOOL wide = PSUsesWideTrack(theme);
     BOOL rtl = self.previewSwitch.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat scale = wide ? 1.12 : 1.6;
+    CGSize track = PSTrackSizeForTheme(theme);
+    // The prototype's 5x -> 6x is a 20% increase, not a literal 6x UIKit control.
+    CGFloat scale = wide ? 1.344 : 1.92;
+    NSDictionary *previewPreferences = self.previewSwitch.previewPreferences ?: self.prefs ?: @{};
+    CGFloat largestThumbScale = MAX(PSThumbScaleForState(previewPreferences, YES), PSThumbScaleForState(previewPreferences, NO));
+    CGFloat visualWidth = MAX(track.width, MAX(0.0, track.width - 31.0) + 27.0 * largestThumbScale);
+    CGFloat availableWidth = CGRectGetWidth(self.previewStage.bounds);
+    if (isfinite(availableWidth) && availableWidth > 0 && isfinite(visualWidth) && visualWidth > 0) scale = MIN(scale, availableWidth / visualWidth);
     CGAffineTransform transform = CGAffineTransformMakeScale(scale, scale);
     if (!CGAffineTransformEqualToTransform(self.previewSwitch.transform, transform)) self.previewSwitch.transform = transform;
-    // Renderer aligns to native trailing: -13 pt in LTR, +13 pt in RTL.
-    // Offset the native center by +7.28 / -7.28 pt to center the long visual
-    // in its wrapper. The 51 x 31 constraints and UIKit touch handling stay native.
-    CGSize track = PSTrackSizeForTheme(theme);
+    // Center the trailing-aligned 64pt decoration in LTR/RTL at the actual scale.
+    // The 51 x 31 constraints and UIKit touch handling stay native.
     CGFloat offset = wide ? (track.width - 51.0) * scale / 2.0 * (rtl ? -1 : 1) : 0;
     if (self.previewCenterXConstraint.constant != offset) self.previewCenterXConstraint.constant = offset;
     if (self.previewStageMinimumWidthConstraint.active != wide) self.previewStageMinimumWidthConstraint.active = wide;

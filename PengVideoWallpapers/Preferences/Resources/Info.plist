@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.penggg.videowallpapers.preferences</string>
+<key>CFBundleName</key><string>鹏的视频壁纸</string>
+<key>CFBundleDisplayName</key><string>鹏的视频壁纸</string>
+<key>CFBundleExecutable</key><string>PengVideoWallpapersPrefs</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSPrincipalClass</key><string>PVWRootController</string>
+<key>CFBundleIconFile</key><string>icon.png</string>
+<key>MinimumOSVersion</key><string>15.0</string>
+<key>NSPhotoLibraryUsageDescription</key><string>仅导入你主动选择的壁纸视频；不会扫描照片库。</string>
+</dict></plist>

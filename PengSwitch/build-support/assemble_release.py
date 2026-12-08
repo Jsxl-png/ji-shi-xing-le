@@ -9,6 +9,8 @@ both artifacts, their hashes, package identities and icon bytes pass validation.
 This stdlib-only metadata/transport gate does NOT replace verify_deb.py's Mach-O,
 linkage, payload and profile checks, which CI runs before upload AND publication.
 """
+if not __debug__:
+    raise SystemExit('FAIL: release verification refuses -O/-OO')
 import argparse
 import hashlib
 import io
@@ -24,7 +26,7 @@ import zlib
 
 ARCHITECTURES = {'rootless': 'iphoneos-arm64', 'roothide': 'iphoneos-arm64e'}
 PACKAGE = 'com.penggg.dynamicswitch'
-VERSION = '0.2.5'
+VERSION = '0.2.6'
 ICON = 'PengSwitch-icon.png'
 MANIFEST = 'SHA256SUMS'
 SAFE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+~\-]*')

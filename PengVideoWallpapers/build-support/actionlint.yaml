@@ -1,0 +1,5 @@
+# actionlint 1.7.4 predates this official GitHub-hosted label.
+# This adds only its known label; no syntax, expression or shell lint is disabled.
+self-hosted-runner:
+  labels:
+    - macos-15-intel

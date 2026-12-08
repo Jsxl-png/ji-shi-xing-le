@@ -8,13 +8,13 @@
 // All coordinates are points; render scale is always 2, never device-dependent.
 static inline NSArray<NSString *> *PSVideoThemeNames(void) {
     return @[@"v_susanoonight", @"v_crowdove", @"v_sunmoon", @"v_rainbowcloud",
-             @"v_sunset", @"v_coral", @"v_nebula", @"v_icecrystal", @"v_mintflow"];
+             @"v_sunset", @"v_coral", @"v_nebula", @"v_icecrystal", @"v_mintflow", @"v_voidvortex", @"v_suntrailbear"];
 }
 static inline NSDictionary<NSString *, NSString *> *PSVideoThemeDisplayNames(void) {
     return @{@"v_susanoonight":@"须佐与夜凯·联动", @"v_crowdove":@"鸦影与白羽",
              @"v_sunmoon":@"日月星珠", @"v_rainbowcloud":@"彩虹云·流动",
              @"v_sunset":@"日落·流动", @"v_coral":@"荧光珊瑚·流动",
-             @"v_nebula":@"星云·流动", @"v_icecrystal":@"冰晶·流动", @"v_mintflow":@"薄荷流线"};
+             @"v_nebula":@"星云·流动", @"v_icecrystal":@"冰晶·流动", @"v_mintflow":@"薄荷流线", @"v_voidvortex":@"虚空旋涡·雷", @"v_suntrailbear":@"星月拖尾·蓝"};
 }
 static inline BOOL PSIsVideoTheme(NSString *theme) {
     return [theme isKindOfClass:NSString.class] && [PSVideoThemeNames() containsObject:theme];
@@ -36,6 +36,8 @@ static inline NSArray<UIColor *> *PSVideoThemePalette(NSString *theme, BOOL on) 
     else if ([theme isEqualToString:@"v_coral"]) { a=on?0x58B9C1:0x0C3B50; b=on?0xC0F6D9:0x246A78; }
     else if ([theme isEqualToString:@"v_nebula"]) { a=on?0xB88BE5:0x191A49; b=on?0xF8CADF:0x594183; }
     else if ([theme isEqualToString:@"v_mintflow"]) { a=b=on?0xA8C3AB:0x777377; }
+    else if ([theme isEqualToString:@"v_voidvortex"]) { a=on?0x120727:0x090611; b=on?0x4A1768:0x26103F; }
+    else if ([theme isEqualToString:@"v_suntrailbear"]) { a=on?0x709BC2:0x71869A; b=on?0x507CAD:0x71869A; }
     else { a=on?0x39B5D3:0x274E68; b=on?0xC0F8FF:0x729EB6; }
     return @[PSVideoColor(a,1), PSVideoColor(b,1)];
 }
@@ -113,6 +115,8 @@ static inline void PSVideoGlassThumb(CGContextRef c, NSUInteger top, NSUInteger 
     PSVideoArc(CGPointMake(13.5,13.5),11.9,.47,1.61,PSVideoColor(0xFFFFFF,.26),.5);
     PSVideoOval(CGRectMake(6.4,4.8,3,1.4),PSVideoColor(0xFFFFFF,.7),nil,0);
 }
+
+#import "PSTheme20.h"
 
 // Theme 09 wide-art contract (64 x 31; thumb 27 x 27; centers 15.5 / 48.5).
 // Shared vector API, ALL track paths in absolute 64 x 31 coordinates:
@@ -431,6 +435,97 @@ static inline UIImage *PSVideoFlowImage(BOOL on, BOOL thumb, BOOL neutral) {
 }
 static inline UIImage *PSVideoFlowBaseImage(BOOL on) {
     return PSVideoFlowImage(on,NO,YES);
+}
+
+// Theme 18: a deterministic dark void-vortex track. The neutral base is only
+// the capsule material; all neon arcs, red atmospheric glow, and zig-zag energy
+// are separate paths so the runtime can animate them without double painting.
+static inline UIBezierPath *PSVideoVoidVortexOutlinePath(void) {
+    return [UIBezierPath bezierPathWithRoundedRect:CGRectMake(.65,.65,49.7,29.7) cornerRadius:14.85];
+}
+static inline UIBezierPath *PSVideoVoidVortexArcPath(NSUInteger index, BOOL on) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    if (index>=3) return p;
+    CGPoint center=CGPointMake(25.5,15.5);
+    CGFloat radius=13.4-index*2.15;
+    CGFloat start=(on ? -.92 : 2.22)+index*.31;
+    CGFloat span=1.12+(index==1?.24:0);
+    [p addArcWithCenter:center radius:radius startAngle:start endAngle:start+span clockwise:YES];
+    return p;
+}
+static inline UIBezierPath *PSVideoVoidVortexEnergyPath(BOOL on) {
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    // ON exits from the right side of the thumb; OFF mirrors the same
+    // deterministic zig-zag toward the left. Both are clipped by the capsule.
+    const CGPoint onPts[]={{39.0,15.5},{41.8,12.2},{44.0,16.2},{46.7,11.6},{49.2,14.2},{53.0,12.7}};
+    const CGPoint offPts[]={{12.0,15.5},{9.2,18.8},{7.0,14.8},{4.3,19.4},{1.8,16.8},{-2.0,18.3}};
+    const CGPoint *pts=on?onPts:offPts;
+    [p moveToPoint:pts[0]];
+    for (NSUInteger i=1;i<6;i++) [p addLineToPoint:pts[i]];
+    return p;
+}
+static inline UIBezierPath *PSVideoVoidVortexGlowPath(BOOL on) {
+    CGFloat x=on?38.0:13.0;
+    return [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x-5.2,10.3,10.4,10.4)];
+}
+static inline void PSVideoVoidVortexBase(CGContextRef c, BOOL on) {
+    CGRect bounds=CGRectMake(0,0,51,31);
+    CGContextSaveGState(c);
+    [[UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:15.5] addClip];
+    PSVideoGradient(c,bounds,PSVideoThemePalette(@"v_voidvortex",on),YES);
+    // Low-contrast inner atmospheric band keeps OFF visibly distinct without
+    // becoming a second foreground energy drawing.
+    UIBezierPath *band=[UIBezierPath bezierPath];
+    [band moveToPoint:CGPointMake(-4,23)];
+    [band addCurveToPoint:CGPointMake(55,20) controlPoint1:CGPointMake(12,13) controlPoint2:CGPointMake(37,30)];
+    [band addLineToPoint:CGPointMake(55,34)]; [band addLineToPoint:CGPointMake(-4,34)]; [band closePath];
+    PSVideoPaint(band,PSVideoColor(on?0x3A1258:0x160C29,.24),nil,0);
+    CGContextRestoreGState(c);
+}
+static inline void PSVideoVoidVortexTrack(CGContextRef c, BOOL on, BOOL neutral) {
+    PSVideoVoidVortexBase(c,on); if (neutral) return;
+    CGFloat x=on?38.0:13.0;
+    PSVideoGlow(c,CGPointMake(x,15.5),10.5,PSVideoColor(on?0xF02C55:0xB51C49,.22));
+    UIColor *violet=PSVideoColor(on?0xC16BFF:0x8C45D2,.9);
+    UIColor *bright=PSVideoColor(on?0xF1B4FF:0xBE76FF,.85);
+    for (NSUInteger i=0;i<3;i++)
+        PSVideoPaint(PSVideoVoidVortexArcPath(i,on),nil,i==1?bright:violet,1.0-i*.12);
+    PSVideoPaint(PSVideoVoidVortexOutlinePath(),nil,PSVideoColor(on?0xA84BFF:0x7133B9,.72),.75);
+    PSVideoPaint(PSVideoVoidVortexEnergyPath(on),nil,PSVideoColor(on?0xC47AFF:0x9E50E7,.95),1.2);
+}
+static inline void PSVideoVoidVortexThumb(CGContextRef c, BOOL on) {
+    CGRect r=CGRectMake(1,1,25,25);
+    CGContextSaveGState(c); [[UIBezierPath bezierPathWithOvalInRect:r] addClip];
+    PSVideoGradient(c,r,@[PSVideoColor(on?0x120918:0x090611,1),PSVideoColor(on?0x2A103B:0x180C28,1)],YES);
+    PSVideoGlow(c,CGPointMake(13.5,13.5),7.1,PSVideoColor(on?0xE7254F:0xC31D46,.74));
+    // Four unequal arcs form the black vortex disc; no bitmap or frame data.
+    UIColor *ink=PSVideoColor(0x050308,.98), *violet=PSVideoColor(on?0x9C4CE2:0x7137B2,.88);
+    PSVideoArc(CGPointMake(13.5,13.5),10.5,.10,1.72,ink,2.0);
+    PSVideoArc(CGPointMake(13.5,13.5),8.6,1.84,3.42,violet,1.25);
+    PSVideoArc(CGPointMake(13.5,13.5),6.5,3.55,5.10,ink,1.65);
+    PSVideoArc(CGPointMake(13.5,13.5),4.7,5.18,6.53,PSVideoColor(on?0xC86AFF:0x8C43CB,.82),1.0);
+    CGContextRestoreGState(c);
+    PSVideoOval(r,nil,PSVideoColor(on?0xB85AFF:0x7734A5,.92),.72);
+    PSVideoOval(CGRectMake(7.3,7.3,12.4,12.4),nil,PSVideoColor(on?0xFF3C5D:0xD72750,.76),.8);
+    PSVideoOval(CGRectMake(10.1,10.1,6.8,6.8),PSVideoColor(on?0x7D112D:0x4C102A,1),PSVideoColor(0xF54762,.88),.55);
+    PSVideoOval(CGRectMake(12.0,12.0,3.0,3.0),PSVideoColor(0x17040D,1),nil,0);
+}
+static inline UIImage *PSVideoVoidVortexImage(BOOL on, BOOL thumb, BOOL neutral) {
+    CGSize size=thumb?CGSizeMake(27,27):CGSizeMake(51,31);
+    UIGraphicsImageRendererFormat *format=[[UIGraphicsImageRendererFormat alloc] init];
+    format.scale=2; format.opaque=NO;
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGContextRef c=rc.CGContext; CGContextSaveGState(c); CGContextSetShouldAntialias(c,YES);
+        CGRect bounds=(CGRect){CGPointZero,size};
+        [[UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:size.height/2] addClip];
+        if (thumb) PSVideoVoidVortexThumb(c,on);
+        else PSVideoVoidVortexTrack(c,on,neutral);
+        CGContextRestoreGState(c);
+    }];
+}
+static inline UIImage *PSVideoVoidVortexBaseImage(BOOL on) {
+    return PSVideoVoidVortexImage(on,NO,YES);
 }
 
 static inline void PSVideoSpectralTrack(CGContextRef c, BOOL on) {
@@ -880,6 +975,8 @@ static inline UIImage *PSVideoThemeImage(NSString *theme, BOOL on, BOOL thumb) {
     if (!PSIsVideoTheme(theme)) return nil;
     if ([theme isEqualToString:@"v_susanoonight"]) return PSVideoWideArmorImage(on,thumb,NO);
     if ([theme isEqualToString:@"v_mintflow"]) return PSVideoFlowImage(on,thumb,NO);
+    if ([theme isEqualToString:@"v_suntrailbear"]) return PSVideoSunTrailImage(on,thumb,NO);
+    if ([theme isEqualToString:@"v_voidvortex"]) return PSVideoVoidVortexImage(on,thumb,NO);
     CGSize size=thumb?CGSizeMake(27,27):CGSizeMake(51,31);
     UIGraphicsImageRendererFormat *format=[[UIGraphicsImageRendererFormat alloc] init];
     format.scale=2;

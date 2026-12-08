@@ -1,0 +1,7 @@
+# Deterministically generated icon; publish its Python source, not PNG bytes.
+/Preferences/Resources/icon.png
+# Generated interpreter/compiler/package outputs only.
+__pycache__/
+*.pyc
+.theos/
+packages/

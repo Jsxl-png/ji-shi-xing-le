@@ -1,8 +1,14 @@
 # Native rootless / RootHide build preparation
 
-Only iOS **15.0–17.0**, ordinary rootless and native RootHide are in scope.
-There is no rootful output or device whitelist. No build or static validation
-establishes coverage of every jailbreak, device, system version, or injected app.
+The compatibility TARGET is iOS/iPadOS **15.0–17.3.1** on 64-bit iPhone/iPad
+hardware that can actually run that OS and has working tweak injection.
+Only ordinary rootless and native RootHide are in scope; no rootful or iOS 14.
+There is no device whitelist. arm64 + arm64e and deployment minimum 15.0 stay
+unchanged; do not add an upper firmware dependency that excludes 17.3.1.
+The target is NOT all-device testing, jailbreak availability, or a 17.3.1 PASS.
+Bootstrap/TrollStore alone are not global injection. Rootless and RootHide
+dependencies must never be mixed. Only standard UIKit UISwitch is covered,
+not every custom switch, web control or Control Center button.
 
 ## Prepare a clean source copy first
 
@@ -119,6 +125,56 @@ that tokens were consumed or files can be opened. Writing prefs, sandyd/XPC,
 SandyProxy/securityd, Bootstrap-only injection, and actual app coverage still
 require separate runtime testing. No unnecessary libroot/libroothide API or
 broad sandbox entitlement is added to this project.
+
+## FINAL026 admission and offline regression
+
+0.2.6 / build9 has exactly 23 registered themes in the unchanged baseline order.
+Final merge requirements include new eyes345 (0353), first-set dual-state
+scan/fold/pulse tracks (64x31, thumb27, OFF2/ON35), simple sleeping/awake blue
+bear19 (51x31, OFF two-line breath / ON edge sweep), theme17 restored to the
+0.2.5 complete halo/core with ENTRY-only stagger (.08+i*.05, +.065 overshoot,
++.105 settle, +.015 opacity, all times multiplied by bounded speed), and one
+whole built-in thumb rebound per ON/OFF (.30s, physical overshoot1.2pt).
+Successfully decoded custom thumbs retain .25s. The flow must COPY the actual
+basic/keyframe move, share its resolved starting X even without presentation
+in an uncommitted reversal, and retain a completion sentinel covering
+MAX(move.duration,lastentrysettle). No uniform100ms, leave fadeout, infinite
+loop, idle/re-entry playback or old .84/.90 split. Simple20–22 and ring23 C1
+remain unchanged. This integration is subject to a new exact source review,
+B1 closure and final-source binding; legacy metadata-only results are not
+acceptance of the changed runtime.
+
+The offline draft `peng-switch026.yml` is preserved. The reviewed deployment
+candidate is `final-workflow026/peng-switch.yml`, upgrading the existing remote
+`.github/workflows/peng-switch.yml` only as the last approved source commit.
+This preserves the real workflow run-number sequence and avoids a new
+workflow's numbering colliding with historical `peng-switch-build-N` tags.
+The source job, native rootless, native roothide and publish job all remain
+mandatory. Before activation, exact source/checker/tool binding and the full
+offline gate must pass. Run:
+
+```sh
+python3 -B verify_final026.py --root . --scheme rootless
+python3 -B verify_source.py --root . --scheme rootless
+python3 -B build-support/tests/run026.py --source . --out /new/evidence-directory
+```
+
+The runner's default stages are gate, packaging, legacy, media143, schemes and
+optimization. Original projected025 negatives remain 917+12+36+53+108=1126;
+gate117/closedworld10, packaging1971 (1338 new +633 historical subset), and
+independent media143 have their own scopes, not an invented total of new tests.
+No `--baseline-preflight` or `--stages` shortcut is allowed in the release path.
+`-O`/`-OO` rejection must remain. UNBOUND final admission must fail before build.
+No current offline result claims native compilation, installed behavior, UIKit,
+ImageIO, 17.3.1, or all-device validation.
+
+The future workflow uses two independent native scheme jobs and repeats strict
+DEB per-slice/payload/icon/profile checks after final assembly. Exactly two DEBs,
+one shared PNG, and SHA256SUMS are released. Tag is ONLY
+`peng-switch-build-${{ github.run_number }}`; never predict build15, overwrite
+an old tag, reuse old assets, or modify published025 commits. Updating the
+current workflow for026 does not alter the frozen workflow inside old tags.
+SDK/Theos pins, minimum15.0 and the native RootHide protocol are not downgraded.
 
 ## Package ownership and final verification
 

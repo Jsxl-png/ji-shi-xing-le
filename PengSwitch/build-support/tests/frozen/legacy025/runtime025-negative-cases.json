@@ -1,0 +1,188 @@
+[
+  [
+    "flow_not_whole_line",
+    "PSRenderer.h",
+    "CAKeyframeAnimation *travel=PSVFrames(@\"transform.translation.x\",",
+    "CAKeyframeAnimation *travel=PSVFrames(@\"strokeEnd\","
+  ],
+  [
+    "flow_wrong_entry_direction",
+    "PSRenderer.h",
+    "outside=@(on ? -32.0 : 32.0)",
+    "outside=@(on ? 32.0 : -32.0)"
+  ],
+  [
+    "flow_no_overshoot",
+    "PSRenderer.h",
+    "overshoot=@(on ? 2.2 : -2.2)",
+    "overshoot=@0"
+  ],
+  [
+    "flow_unstaggered_entry",
+    "PSRenderer.h",
+    "delay=.08+i*.05",
+    "delay=.08"
+  ],
+  [
+    "flow_unstaggered_exit",
+    "PSRenderer.h",
+    "leave=.82+i*.025",
+    "leave=.82"
+  ],
+  [
+    "flow_nonmonotonic_cycle",
+    "PSRenderer.h",
+    "@(leave+.05),@.96,@1",
+    "@(leave+.05),@.50,@1"
+  ],
+  [
+    "flow_not_eased",
+    "PSRenderer.h",
+    "functionWithName:kCAMediaTimingFunctionEaseOut",
+    "functionWithName:kCAMediaTimingFunctionLinear"
+  ],
+  [
+    "flow_wrong_cycle_phase",
+    "PSRenderer.h",
+    "PSVLoop(shape,travel,@\"ps.track.video.flow.length\",speed,0);",
+    "PSVLoop(shape,travel,@\"ps.track.video.flow.length\",speed,phase);"
+  ],
+  [
+    "flow_wrap_not_invisible",
+    "PSRenderer.h",
+    "CAKeyframeAnimation *fade=PSVFrames(@\"opacity\",@[@0,@0,@1,@1,@0,@0]);",
+    "CAKeyframeAnimation *fade=PSVFrames(@\"opacity\",@[@1,@1,@1,@1,@1,@1]);"
+  ],
+  [
+    "flow_no_fade_loop",
+    "PSRenderer.h",
+    "PSVLoop(shape,fade,@\"ps.track.video.flow.fade\",speed,0);",
+    "// fade not installed"
+  ],
+  [
+    "flow_old_key_renamed",
+    "PSRenderer.h",
+    "@\"ps.track.video.flow.length\"",
+    "@\"ps.track.video.flow.travel\""
+  ],
+  [
+    "wide_filament_old_subtle",
+    "PSRenderer.h",
+    "a=PSVBasic(@\"lineDashPhase\",@0,@(-40));",
+    "a=PSVBasic(@\"lineDashPhase\",@0,@(-20));"
+  ],
+  [
+    "wide_rain_old_subtle",
+    "PSRenderer.h",
+    "PSVFrames(@\"transform.translation.y\",@[@(-3),@5,@(-3)])",
+    "PSVFrames(@\"transform.translation.y\",@[@(-.8),@1.2,@(-.8)])"
+  ],
+  [
+    "wide_rigid_x_lost",
+    "PSRenderer.h",
+    "CATransform3DMakeTranslation(1.1,-1.8,0)",
+    "CATransform3DMakeTranslation(0,-1.8,0)"
+  ],
+  [
+    "wide_rigid_y_old_subtle",
+    "PSRenderer.h",
+    "CATransform3DMakeTranslation(-1.1,1.8,0)",
+    "CATransform3DMakeTranslation(-1.1,.35,0)"
+  ],
+  [
+    "wide_band_old_subtle",
+    "PSRenderer.h",
+    "CGPointMake(27.5,11.8)",
+    "CGPointMake(27.5,14)"
+  ],
+  [
+    "matte_leaks_other15",
+    "PSRenderer.h",
+    "BOOL matteFlow=[PSSelectedTheme(self.preferences) isEqualToString:@\"v_mintflow\"];",
+    "BOOL matteFlow=YES;"
+  ],
+  [
+    "matte_breathe_returns",
+    "PSRenderer.h",
+    "if (!matteFlow && ![self.track animationForKey:@\"ps.breathe\"])",
+    "if (![self.track animationForKey:@\"ps.breathe\"])"
+  ],
+  [
+    "flow_palette_old_gradient",
+    "PSVideoThemes.h",
+    "a=b=on?0xA8C3AB:0x777377;",
+    "a=on?0xAFCBB2:0x878789; b=on?0xA9C7AD:0x818183;"
+  ],
+  [
+    "flow_core_wrong_size",
+    "PSVideoThemes.h",
+    "CGRectMake(5.5,5.5,16,16)",
+    "CGRectMake(5,5,17,17)"
+  ],
+  [
+    "flow_halo_not_opaque",
+    "PSVideoThemes.h",
+    "on?0xC3D8C8:0xA5A1A5,1",
+    "on?0xC3D8C8:0xA5A1A5,.7"
+  ],
+  [
+    "motion_active_gate_lost",
+    "PSRenderer.h",
+    "BOOL run=self.lastActive && self.lastEnabled",
+    "BOOL run=self.lastEnabled"
+  ],
+  [
+    "motion_enabled_gate_lost",
+    "PSRenderer.h",
+    "BOOL run=self.lastActive && self.lastEnabled",
+    "BOOL run=self.lastActive"
+  ],
+  [
+    "motion_reduce_gate_lost",
+    "PSRenderer.h",
+    "&& !self.reducedMotion &&",
+    "&&"
+  ],
+  [
+    "motion_continuous_gate_lost",
+    "PSRenderer.h",
+    "PSBool(self.preferences,@\"continuous\",YES)",
+    "YES"
+  ],
+  [
+    "motion_hidden_state_runs",
+    "PSRenderer.h",
+    "BOOL visible=self.transitioning || i==(self.lastOn ? 1u : 0u);",
+    "BOOL visible=YES;"
+  ],
+  [
+    "motion_custom_origin_lost",
+    "PSRenderer.h",
+    "!kind || [self.trackCustomOrigins[index] boolValue] ||",
+    "!kind || NO ||"
+  ],
+  [
+    "motion_hidden_root_runs",
+    "PSRenderer.h",
+    "if (!run || self.root.hidden || !kind ||",
+    "if (!run || !kind ||"
+  ],
+  [
+    "motion_phase_restarts",
+    "PSRenderer.h",
+    "if ([self.trackEffectKeys[index] isEqual:key] && self.trackEffects[index]!=NSNull.null) return;",
+    "// restart repeatedly"
+  ],
+  [
+    "motion_unreviewed_bytes",
+    "PSRenderer.h",
+    "#pragma once",
+    "#pragma once\n// Unreviewed addition outside approved025 hunks"
+  ],
+  [
+    "motion_speed_bypassed",
+    "PSRenderer.h",
+    "CGFloat speed=PSSpeed(self.preferences);",
+    "CGFloat speed=2.4;"
+  ]
+]

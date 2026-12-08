@@ -1,0 +1,185 @@
+name: PengVideoWallpapers Dual Native
+# Offline candidate. Only an approved parent may upload this after final source review.
+'on':
+  push:
+    branches: [main]
+    paths: ['PengVideoWallpapers/**', '.github/workflows/peng-videowallpapers.yml']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish reviewed exact-source experimental dual-native artifacts'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: peng-videowallpapers-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  # Keep generated Python bytecode out of source-only snapshots.
+  PYTHONDONTWRITEBYTECODE: '1'
+  RELEASE_TAG: peng-videowallpapers-build-${{ github.run_number }}-${{ github.run_attempt }}
+  SDK_COMMIT: 0222fd5413cf4b9af096f37b4621afa2688572f7
+jobs:
+  source:
+    name: Final actual-source gates and focused validator regressions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Static gates and both Python modes
+        working-directory: PengVideoWallpapers
+        run: |
+          set -euo pipefail
+          python3 build-support/generate_icon.py
+          python3 build-support/generate_icon.py --check
+          python3 build-support/verify_source.py
+          python3 tests/test_build.py -v
+          python3 -O tests/test_build.py -v
+          python3 -B tests/test_media_contract.py
+          python3 -O -B tests/test_media_contract.py
+  native:
+    name: Genuine native ${{ matrix.scheme }}
+    needs: source
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scheme: rootless
+            theos_repo: https://github.com/theos/theos.git
+            theos_commit: 8167f59de02fd32cf45b16bfcb1330dfa5c9974c
+          - scheme: roothide
+            theos_repo: https://github.com/roothide/theos.git
+            theos_commit: 958fea4f779943505b15b93c88bb4db8d97b346d
+    env:
+      THEOS: ${{ github.workspace }}/native-theos
+      THEOS_PACKAGE_SCHEME: ${{ matrix.scheme }}
+      THEOS_REPO: ${{ matrix.theos_repo }}
+      THEOS_COMMIT: ${{ matrix.theos_commit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install isolated runner tools and pinned native sources
+        run: |
+          set -euo pipefail
+          xcodebuild -version | tee "$RUNNER_TEMP/xcode-version.txt"
+          brew install ldid xz dpkg make
+          git clone --no-checkout "$THEOS_REPO" "$THEOS"
+          git -C "$THEOS" checkout --detach "$THEOS_COMMIT"
+          test "$(git -C "$THEOS" rev-parse HEAD)" = "$THEOS_COMMIT"
+          git -C "$THEOS" submodule sync --recursive
+          git -C "$THEOS" submodule update --init --recursive --jobs 4
+          # This shell is evaluated inside each submodule, not by the caller.
+          # shellcheck disable=SC2016
+          git -C "$THEOS" submodule foreach --recursive 'test "$(git rev-parse HEAD)" = "$sha1"'
+          SDK_SOURCE="$RUNNER_TEMP/theos-sdks"
+          git clone --no-checkout --filter=blob:none https://github.com/theos/sdks.git "$SDK_SOURCE"
+          git -C "$SDK_SOURCE" sparse-checkout init --cone
+          git -C "$SDK_SOURCE" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$SDK_SOURCE" checkout --detach "$SDK_COMMIT"
+          test "$(git -C "$SDK_SOURCE" rev-parse HEAD)" = "$SDK_COMMIT"
+          test -f "$SDK_SOURCE/iPhoneOS16.5.sdk/SDKSettings.plist"
+          mkdir -p "$THEOS/sdks"
+          cp -R "$SDK_SOURCE/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          xcrun clang --version
+          plutil -p "$THEOS/sdks/iPhoneOS16.5.sdk/SDKSettings.plist"
+      - name: Compile real sources, normalize archive only, validate every slice
+        working-directory: PengVideoWallpapers
+        run: |
+          set -euo pipefail
+          python3 build-support/generate_icon.py
+          python3 build-support/generate_icon.py --check
+          python3 build-support/verify_source.py
+          python3 build-support/prepare_variant.py --scheme "$THEOS_PACKAGE_SCHEME"
+          gmake clean THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME"
+          gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"
+          shopt -s nullglob
+          debs=(packages/*.deb)
+          test "${#debs[@]}" = 1
+          DEB="${debs[0]}"
+          PKGROOT="$RUNNER_TEMP/pvw-package-$THEOS_PACKAGE_SCHEME"
+          test ! -e "$PKGROOT"
+          dpkg-deb --raw-extract "$DEB" "$PKGROOT"
+          # Compression/ownership normalization ONLY. No binary patch or DEB conversion.
+          dpkg-deb --root-owner-group -Zxz --build "$PKGROOT" "$DEB"
+          python3 build-support/verify_deb.py "$DEB" --scheme "$THEOS_PACKAGE_SCHEME"
+          OUT="$GITHUB_WORKSPACE/out/$THEOS_PACKAGE_SCHEME"
+          mkdir -p "$OUT"
+          cp "$DEB" "$OUT/"
+          python3 build-support/build_info.py --deb "$DEB" --scheme "$THEOS_PACKAGE_SCHEME" --commit "$GITHUB_SHA" --output "$OUT/native-info.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PengVideoWallpapers-native-${{ matrix.scheme }}
+          path: out/${{ matrix.scheme }}/*
+          if-no-files-found: error
+  assemble:
+    name: Revalidate both native artifacts and exact four-asset release
+    needs: [source, native]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PengVideoWallpapers-native-rootless
+          path: incoming/rootless
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PengVideoWallpapers-native-roothide
+          path: incoming/roothide
+      - name: Exact-commit dual assembly
+        run: |
+          set -euo pipefail
+          python3 PengVideoWallpapers/build-support/generate_icon.py
+          python3 PengVideoWallpapers/build-support/generate_icon.py --check
+          python3 PengVideoWallpapers/build-support/verify_source.py
+          python3 PengVideoWallpapers/build-support/assemble_release.py --rootless incoming/rootless --roothide incoming/roothide --output release --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          (cd release && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PengVideoWallpapers-dual-validated
+          path: release/*
+          if-no-files-found: error
+  release:
+    name: Approved exact-source experimental publication
+    needs: [source, native, assemble]
+    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && github.repository == 'Jsxl-png/ji-shi-xing-le' && github.ref == 'refs/heads/main' && needs.source.result == 'success' && needs.native.result == 'success' && needs.assemble.result == 'success' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PengVideoWallpapers-native-rootless
+          path: incoming/rootless
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PengVideoWallpapers-native-roothide
+          path: incoming/roothide
+      - name: Repeat assembly and publish only after remote draft-byte verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PVW_PUBLISH_APPROVED: 'true'
+        run: |
+          set -euo pipefail
+          python3 PengVideoWallpapers/build-support/generate_icon.py
+          python3 PengVideoWallpapers/build-support/generate_icon.py --check
+          python3 PengVideoWallpapers/build-support/verify_source.py
+          python3 PengVideoWallpapers/build-support/assemble_release.py --rootless incoming/rootless --roothide incoming/roothide --output release --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          (cd release && sha256sum --check SHA256SUMS)
+          python3 PengVideoWallpapers/build-support/publish_release.py --directory release --commit "$GITHUB_SHA" --tag "$RELEASE_TAG"

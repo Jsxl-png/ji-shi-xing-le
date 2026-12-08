@@ -1,9 +1,9 @@
-name: Build Peng Dynamic Switch Dual Native
-# 0.2.5 / build8: only ordinary rootless + native RootHide, iOS 15.0–17.0.
-# Both variants contain real arm64 + arm64e Mach-O; neither is a converted DEB.
-# Archive gate fix: accept the real dpkg '.' directory root, never files/links or duplicate aliases.
-# Rebuild after exact external Preferences superclass symbol validation fix.
-
+name: Build PengSwitch026 Final-Bound Dual Native
+# 0.2.6 / build9 / 23 themes. Offline candidate; NOT installed or activated.
+# Target iOS/iPadOS 15.0–17.3.1; actual injection required, no all-device claim.
+# Existing peng-switch.yml upgrades for026; published025 commit/tag/assets remain unchanged.
+# Never admit baseline preflight; retain the existing workflow run_number sequence.
+# Tag uses this workflow's actual run_number; existing tags MUST NOT be replaced.
 'on':
   push:
     paths:
@@ -12,9 +12,9 @@ name: Build Peng Dynamic Switch Dual Native
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: peng-switch-${{ github.ref }}
+  group: peng-switch026-${{ github.ref }}
   cancel-in-progress: true
 defaults:
   run:
@@ -27,8 +27,37 @@ env:
   LIBSANDY_HEADER_COMMIT: 9c77311172485e92bf0c439391be5a9565c877e4
 
 jobs:
+  source:
+    name: Bound final source and complete offline regression
+    if: ${{ github.repository == 'Jsxl-png/ji-shi-xing-le' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Admit actual final bytes before any native work
+        working-directory: PengSwitch
+        run: |
+          set -euo pipefail
+          python3 -B verify_final026.py --root . --scheme rootless
+          python3 -B verify_source.py --root . --scheme rootless
+      - name: Original1126 and all new offline stages
+        working-directory: PengSwitch
+        run: |
+          set -euo pipefail
+          python3 -B build-support/tests/run026.py --source . --out "$RUNNER_TEMP/regression026"
+          python3 -B -c 'import json,os,pathlib; d=json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"regression026/report.json").read_text()); assert d["result"]=="PASS_SELECTED_STAGES"; assert d["mode"]=="FINAL026_BOUND_ADMISSION_THEN_EXACT025_REGRESSION"; assert set(d["selected_stages"])=={"gate","packaging","legacy","media143","schemes","optimization"}; assert d["counts"]["projected_old1126"]==1126; assert d["input_unchanged"] is True'
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: PengSwitch026-offline-evidence
+          path: ${{ runner.temp }}/regression026/
+          if-no-files-found: warn
+
   build:
     name: Native ${{ matrix.scheme }}
+    needs: source
     runs-on: macos-15-intel
     permissions:
       contents: read
@@ -89,16 +118,16 @@ jobs:
           cp PengSwitch/build-support/libsandy.tbd "$THEOS/lib/iphone/rootless/libsandy.tbd"
           cp PengSwitch/build-support/libsandy-roothide.tbd "$THEOS/lib/iphone/roothide/libsandy.tbd"
           cp "$RUNNER_TEMP/libSandy/libSandy.h" "$THEOS/include/libSandy.h"
-          python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["THEOS"])/"include/libSandy.h"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="5b1bf6902e5df9d63fd62221f842206afab895b6362f29d5f1e929debc39bc04"'
+          python3 -B -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["THEOS"])/"include/libSandy.h"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="5b1bf6902e5df9d63fd62221f842206afab895b6362f29d5f1e929debc39bc04"'
           # Never build/install external libSandy; its real matching-architecture
           # runtime is a device package dependency, never bundled in this DEB.
       - name: Prepare, compile and validate native package
         working-directory: PengSwitch
         run: |
           set -euo pipefail
-          python3 build-support/prepare_variant.py . --scheme "$THEOS_PACKAGE_SCHEME"
-          python3 verify_source.py --scheme "$THEOS_PACKAGE_SCHEME"
-          python3 prefs/generate_icon.py --store-icon "$RUNNER_TEMP/PengSwitch-icon.png"
+          python3 -B build-support/prepare_variant.py . --scheme "$THEOS_PACKAGE_SCHEME"
+          python3 -B verify_source.py --scheme "$THEOS_PACKAGE_SCHEME"
+          python3 -B prefs/generate_icon.py --store-icon "$RUNNER_TEMP/PengSwitch-icon.png"
           gmake clean THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5
           gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"
           shopt -s nullglob
@@ -114,13 +143,13 @@ jobs:
           test ! -e "$PKGROOT"
           dpkg-deb --contents "$DEB"
           dpkg-deb --raw-extract "$DEB" "$PKGROOT"
-          python3 build-support/prepare_store_icon.py "$PKGROOT/DEBIAN/control" --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
+          python3 -B build-support/prepare_store_icon.py "$PKGROOT/DEBIAN/control" --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
           chmod 0644 "$PKGROOT/$PROFILE"
           # Repack ownership only; preserve the actual compiled Mach-O payloads.
           # xz keeps the release gate readable with standard-library Python.
           dpkg-deb --root-owner-group -Zxz --build "$PKGROOT" "$DEB"
           dpkg-deb --info "$DEB"
-          python3 verify_deb.py "$DEB" --scheme "$THEOS_PACKAGE_SCHEME" --store-icon "$RUNNER_TEMP/PengSwitch-icon.png" --expected-tag "$RELEASE_TAG"
+          python3 -B verify_deb.py "$DEB" --scheme "$THEOS_PACKAGE_SCHEME" --store-icon "$RUNNER_TEMP/PengSwitch-icon.png" --expected-tag "$RELEASE_TAG"
           OUT="$GITHUB_WORKSPACE/out/$THEOS_PACKAGE_SCHEME"
           mkdir -p "$OUT"
           cp "$DEB" "$OUT/"
@@ -134,8 +163,10 @@ jobs:
 
   release:
     name: Publish only the complete dual-native release
-    needs: build
-    if: ${{ needs.build.result == 'success' }}
+    permissions:
+      contents: write
+    needs: [source, build]
+    if: ${{ needs.source.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -155,7 +186,9 @@ jobs:
           set -euo pipefail
           python3 --version
           command -v dpkg-deb
-          python3 PengSwitch/build-support/assemble_release.py --rootless incoming/rootless --roothide incoming/roothide --output release
+          python3 -B PengSwitch/verify_final026.py --root PengSwitch --scheme rootless
+          python3 -B PengSwitch/verify_source.py --root PengSwitch --scheme rootless
+          python3 -B PengSwitch/build-support/assemble_release.py --rootless incoming/rootless --roothide incoming/roothide --output release
           shopt -s nullglob
           for SCHEME in rootless roothide; do
             case "$SCHEME" in
@@ -164,7 +197,12 @@ jobs:
             esac
             debs=(release/*_"$ARCH".deb)
             if (( ${#debs[@]} != 1 )); then echo 'Missing native architecture DEB' >&2; exit 1; fi
-            python3 PengSwitch/verify_deb.py "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengSwitch-icon.png --expected-tag "$RELEASE_TAG"
+            SOURCE="$RUNNER_TEMP/release-verify026-$SCHEME"
+            test ! -e "$SOURCE"
+            cp -R PengSwitch "$SOURCE"
+            python3 -B "$SOURCE/build-support/prepare_variant.py" "$SOURCE" --scheme "$SCHEME"
+            python3 -B "$SOURCE/verify_source.py" --root "$SOURCE" --scheme "$SCHEME"
+            python3 -B "$SOURCE/verify_deb.py" "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengSwitch-icon.png --expected-tag "$RELEASE_TAG"
           done
           (cd release && sha256sum --check SHA256SUMS)
       - name: Publish experimental dual-native build
@@ -173,23 +211,22 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/PengSwitch-release-notes.md" <<'NOTES'
-          作者：鹏gg。PengSwitch 0.2.5 / build8，普通 rootless 与原生 RootHide 两包齐备后统一发行；均由独立干净源码原生编译，不是重命名或转换包。
+          作者：鹏gg。PengSwitch 0.2.6 / build9，23款主题；普通Rootless与原生RootHide分别原生编译、逐slice严格验包后共同发行，不是转换包。
 
-          商店与系统设置统一为原创紫色开关头像；512×512 商店 PNG 随本次 Release 公开，两个 DEB 的 Icon 字段指向同一固定 tag 的同一个 HTTPS 资源；设置含 1×/2×/3× 图标。
+          23项注册ID和顺序不变。第3/4/5款新六眼（0353），首套双态scan/fold/pulse，64×31pt、眼27pt、OFF2/ON35。第17款恢复0.2.5观感，轨道拖尾跟随真实thumb，不再.84/.90分离。第19款51×31pt简约蓝熊侧睡/醒来，OFF两短线breath、ON沿边sweep。第20–22款simple与23款ring C1保持。独立ON/OFF大小、四路素材和既有安全/lifecycle门禁保留，私密录屏/抽帧不公开。
 
-          共 17 款内置主题。第 9 款「须佐与夜凯·联动」保留 64×31pt 加长紫红双态轨道与 27pt 圆形拇指，加强轨道自身持续运动；第 17 款「薄荷流线」按新视频调整薄荷绿 ON／灰色 OFF、白色圆芯及三条流线的展开收起节奏，保持 51×31pt。其他 15 款设计保持。两款在拖动时保留自定义皮肤，中性底图与运动前景分离；有效自定义素材优先，停止动态恢复完整静态图。私密参考录屏、抽帧不上传公开仓库、不打入包，不承诺未设备比对的像素及时序完全一致。唯一总开关并入顶部导航展示卡片；底部作者独立行删除，最底部居中一行显示名称与动态版本号。保留原生菜单、独立大小及四路图片/GIF。
+          目标iOS/iPadOS15.0–17.3.1，仅限实际可运行相应系统的64位iPhone/iPad且有真实可用tweak injection；无机型白名单，非全机实测或17.3.1设备通过声明，不保证越狱存在。arm64+arm64e，SDK16.5目录（其固定SDKSettings元数据如实记录），min15.0；不做iOS14/rootful。普通Rootless和RootHide依赖不可混装，需匹配的真实libSandy>=1.1.6-4；Bootstrap/TrollStore不等价全局注入。作用于标准UISwitch，不保证自绘/网页/控制中心控件。
 
-          ON/OFF 拇指独立 60%–180% 调节、默认 100%、5% 一档、分别恢复 100%；兼容旧 thumbScale 配置，拖动只实时预览，结束后保存。只改装饰与第 9 款视觉轨道，不改原生命中区域；长轨道向外延伸的 13pt 不保证可点击，宿主视图仍可能裁剪。拇指最大直径 48.6pt。保留全局标准 UISwitch、平滑过渡、单页设置、旋转速度与四路 PNG/JPEG/GIF。
+          final-source-bound、完整离线source/原1126/新回归、双native及严格DEB检查成功，不等于UIKit/ImageIO、真机交互、所有系统机型或越狱环境通过。RootHide实际注入、偏好/素材/libSandy token仍需真机验证。素材首次cache miss可能沿layout同步读取/解码，不承诺零卡顿；装饰不扩大原生命中区域，宿主可能裁剪。新配置默认关闭，安装后注销并重启设置/App。
 
-          仅以 iOS 15.0–17.0 为代码兼容目标，不设机型白名单；不做 iOS14、不做 rootful。普通 rootless 包架构为 iphoneos-arm64；原生 RootHide 为 iphoneos-arm64e；两个包的自有 Mach-O 均有真实 arm64 + arm64e，SDK 源目录 16.5、最低部署 15.0。此范围不代表全部机型/系统组合已实测，也不代表都有可用越狱。Theos、递归子模块及 SDK 源提交已固定，日志记录实际 Apple 工具链；浮动宿主与 Homebrew 使其并非字节级完全可复现构建。
-
-          必须使用对应方案/包架构的真实 com.opa334.libsandy（>=1.1.6-4）及兼容注入环境；不随包附带替代运行库、服务或 SDK stub。自绘、网页和控制中心按钮不保证覆盖。RootHide 为实验包：真机加载、偏好写入、素材导入、libSandy 只读授权/token 消费及重新读取尚未实测；只读 profile 不会授权设置面板写入。完整 RootHide 越狱与仅 Bootstrap 不能等同，不宣称 Bootstrap/Serotonin 已完整支持。
-
-          已知继承限制：自定义素材首次缓存未命中可能沿 layout 同步读取/解码，本版未实现 layout 零 I/O 或零卡顿；任意祖先隐藏但无后续刷新时，不保证即时清除动画 key。第 9/17 款效果子树为 6/4 层，包含持久容器的完整树为 14/12 层。延伸的 13pt 仅为装饰，宿主裁剪和实际命中仍受原生控件限制。
-
-          真实编译及静态校验不等于真机交互通过。安装后注销，结束并重开设置及其他 App；全新配置默认关闭。SHA256SUMS 仅含两个原生 DEB 和共用 PNG 的裸文件名。
+          两个DEB共享本tag的原创PNG；恰好两个DEB、一个PNG和SHA256SUMS四资产，校验表只覆盖三个裸文件名。旧025workflow/tag/assets冻结，不覆盖已有tag。tag由本次真实github.run_number生成，不预测build15。
           NOTES
           shopt -s nullglob
           assets=(release/*.deb release/PengSwitch-icon.png release/SHA256SUMS)
           if (( ${#assets[@]} != 4 )); then echo 'Incomplete release asset set' >&2; exit 1; fi
-          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.5 · 双原生测试构建 ${GITHUB_RUN_NUMBER}" --notes-file "$RUNNER_TEMP/PengSwitch-release-notes.md"
+          # Fail closed on an existing tag, including tags without a release.
+          test "$GITHUB_REPOSITORY" = Jsxl-png/ji-shi-xing-le
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private')" = false
+          git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" > "$RUNNER_TEMP/tag026.txt"
+          if test -s "$RUNNER_TEMP/tag026.txt"; then echo 'Existing tag is immutable; refusing publication' >&2; exit 1; fi
+          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "鹏的动态开关 0.2.6 · 23款双原生测试构建 ${GITHUB_RUN_NUMBER}" --notes-file "$RUNNER_TEMP/PengSwitch-release-notes.md"

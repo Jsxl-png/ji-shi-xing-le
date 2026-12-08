@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict static validation of native rootless/RootHide 0.2.5 debs; no packaged code is run.
+"""Strict static validation of native rootless/RootHide 0.2.6 debs; no packaged code is run.
 
 Optional --store-icon verifies the separately published 512px release PNG.
 The package alone cannot prove that its HTTPS release asset exists remotely.
@@ -18,15 +18,51 @@ import struct
 import subprocess
 import tarfile
 import tempfile
-from verify_features023 import (DESCRIPTION, KEYS, PREF_SELECTORS, PREF_DECORATION_MARKERS, STORE_ICON_RE, SCHEMES, TRACK_BINARY_MARKERS, VALIDATION_SCOPE,
+from verify_features026 import (DESCRIPTION23 as DESCRIPTION, KEYS23 as KEYS, PREF_SELECTORS, PREF_DECORATION_MARKERS, STORE_ICON_RE, SCHEMES, TRACK_BINARY_MARKERS, VALIDATION_SCOPE,
                                 variant_contract, verify_profile, verify_entry, icon_module, verify_png)
 
+# FINAL23 additions are separate from the frozen released TRACK_BINARY_MARKERS.
+# Both binaries compile PSRenderer.h; ObjC selectors/NSString literals survive
+# optimization, unlike static inline C helper names (never required here).
+FLOW_BINARY_MARKERS026 = ['flowSnapshot', 'cancelFlowShot', 'startFlowShotForState:from:to:move:snapshot:',
+                          'ps.flow.serial', 'ps.flow.state']
+VIDEO_ANIMATION_KEYS026 = [
+    'ps.track.video.voidvortex.arc', 'ps.track.video.voidvortex.outline',
+    'ps.track.video.voidvortex.energy', 'ps.track.video.voidvortex.core',
+    'ps.track.video.suntrail.starDrift', 'ps.track.video.suntrail.starTwinkle',
+    'ps.track.video.suntrail.trailTravel', 'ps.track.video.suntrail.trailFade',
+    'ps.track.video.suntrail.sheen']
+SIMPLE_BINARY_MARKERS026 = [
+    'simple.dotline', 'simple.softsquare', 'simple.dualring',
+    'clearSimpleThumbForState:', 'updateSimpleThumbForState:run:speed:',
+    'ps.simple.dotline.thumb.on.write', 'ps.simple.dotline.thumb.off.ink',
+    'ps.simple.dotline.track.on.sweep', 'ps.simple.dotline.track.off.dashes',
+    'ps.simple.softsquare.thumb.on.scale', 'ps.simple.softsquare.thumb.off.yaw',
+    'ps.simple.softsquare.track.on.jade', 'ps.simple.softsquare.track.off.dash',
+    'ps.simple.dualring.thumb.on.nod', 'ps.simple.dualring.thumb.off.orbit',
+    'ps.simple.dualring.track.on.rail', 'ps.simple.dualring.track.off.pinch']
+RING_BINARY_MARKERS026 = [
+    'cancelRingShot', 'syncRingScene', 'finishRingHandoffs',
+    'finishInterruptedRingHandoff',  # C1 mixed-part interruption completion.
+    'startRingShotForState:morphLarge:fromPath:width:small:',
+    'ps.ring.scene', 'ps.ring.large', 'ps.ring.small.left', 'ps.ring.small.right',
+    'ps.ring.path', 'ps.ring.width', 'ps.ring.small',
+    'ps.ring.serial', 'ps.ring.state', 'ps.ring.done']
+TRACK_BINARY_MARKERS026 = (FLOW_BINARY_MARKERS026 + ['video.voidvortex', 'video.suntrailblue'] +
+                           VIDEO_ANIMATION_KEYS026 + SIMPLE_BINARY_MARKERS026 + RING_BINARY_MARKERS026)
+assert len(KEYS) == 23 and len(set(KEYS)) == 23, 'FINAL23 gate registry required'
+assert DESCRIPTION == '可自定义全局开关的动态效果，支持23款内置主题、图片/GIF和ON/OFF独立拇指大小调节。'
+
 ROOT = pathlib.Path(__file__).resolve().parent
+import verify_final026 as final026
+# Final reviewed art keys are additive, never a replacement for old/new026 sets.
+FINAL_AMENDMENT_BINARY_MARKERS026 = ([] if final026.FINAL026_BINDING_SHA256 is None
+                                     else final026.binding()['binary_markers'])
 PROFILE = 'var/jb/Library/libSandy/PengSwitch_ReadOnly.plist'
 COMMON = ['thumbScale', 'thumbScaleOn', 'thumbScaleOff', 'thumbOn', 'thumbOff', 'trackOn', 'trackOff',
           'ps.position', 'ps.fade', 'PengSwitch.Decoration', '_libSandy_applyProfile',
           'presentationLayer', 'setDisableActions:', 'setTimingFunction:', 'animationWithKeyPath:',
-          'applyPreferences:on:bounds:rtl:enabled:active:animated:'] + KEYS + TRACK_BINARY_MARKERS
+          'applyPreferences:on:bounds:rtl:enabled:active:animated:'] + KEYS + TRACK_BINARY_MARKERS + TRACK_BINARY_MARKERS026 + FINAL_AMENDMENT_BINARY_MARKERS026
 
 
 def parse_control(text):
@@ -47,10 +83,10 @@ def parse_control(text):
 def verify_control(fields, expected_tag=None, scheme='rootless'):
     contract = variant_contract(scheme)
     assert fields['Package'] == 'com.penggg.dynamicswitch'
-    assert fields['Version'] == '0.2.5'
+    assert fields['Version'] == '0.2.6'
     assert fields['Architecture'] == contract['architecture'], ('Native package architecture', scheme)
     assert fields['Author'] == '鹏gg'
-    assert fields['Description'].startswith(DESCRIPTION), 'Chinese final-16-theme package description'
+    assert fields['Description'] == DESCRIPTION, 'Exact Chinese final23 package description'
     for dependency in ['firmware (>= 15.0)', 'com.opa334.libsandy (>= 1.1.6-4)']:
         assert dependency in fields['Depends'], ('runtime dependency', dependency)
     assert re.fullmatch(STORE_ICON_RE, fields['Icon']), 'Built deb must use versioned HTTPS release-asset Icon'
@@ -194,6 +230,7 @@ def archive_members(data, scheme='rootless'):
 
 
 def verify_package(path, source_root=ROOT, store_icon=None, expected_tag=None, scheme='rootless'):
+    final026.verify(source_root, scheme)
     contract = variant_contract(scheme)
     path = pathlib.Path(path).resolve()
     assert path.is_file() and path.stat().st_size > 4000, 'Missing/truncated deb'
@@ -215,7 +252,7 @@ def verify_package(path, source_root=ROOT, store_icon=None, expected_tag=None, s
                     'PengSwitchPrefs': fatcheck((bundle / 'PengSwitchPrefs').read_bytes(), 'PengSwitchPrefs', scheme)}
         info = plistlib.loads((bundle / 'Info.plist').read_bytes())
         for key, value in {'NSPrincipalClass': 'PSPrefsController', 'CFBundleExecutable': 'PengSwitchPrefs',
-                           'CFBundleShortVersionString': '0.2.5', 'CFBundleVersion': '8',
+                           'CFBundleShortVersionString': '0.2.6', 'CFBundleVersion': '9',
                            'MinimumOSVersion': '15.0', 'CFBundleIconFile': 'icon.png'}.items():
             assert info[key] == value, (key, info.get(key))
         icons = {}
@@ -239,7 +276,7 @@ def verify_package(path, source_root=ROOT, store_icon=None, expected_tag=None, s
         verify_png(image, 512)
         assert image == generator.icon_png(512), 'Store asset must use same original purple-toggle-v1 artwork'
         store_result = {'verified': True, 'size': 512, 'sha256': hashlib.sha256(image).hexdigest()}
-    return {'result': 'PASS', 'scheme': scheme, 'version': '0.2.5', 'scope': VALIDATION_SCOPE, 'theme_count': len(KEYS), 'bytes': path.stat().st_size,
+    return {'result': 'PASS', 'scheme': scheme, 'version': '0.2.6', 'scope': VALIDATION_SCOPE, 'theme_count': len(KEYS), 'bytes': path.stat().st_size,
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'binaries': binaries,
             'icons': icons, 'store_icon': store_result, 'payload_members': member_count,
             'info': info, 'control': control, 'static_only': True, 'device_tested': False}

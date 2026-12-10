@@ -21,14 +21,14 @@ class GateTests(unittest.TestCase):
   b=self.wf.split('\n  build:\n',1)[1].split('\n  validate-dual:\n',1)[0]
   gen=b.index('python3 build-support/prepare_icons.py');self.assertLess(gen,b.index('python3 -m unittest -v test_verify.py'));self.assertLess(gen,b.index('gmake package'))
  def test_fixed_candidate_tag_not_run_number(self):
-  self.assertIn('RELEASE_TAG: peng-motionwallpaper-build-5',self.wf)
+  self.assertIn('RELEASE_TAG: peng-motionwallpaper-build-6',self.wf)
   self.assertNotIn('github.run_number',self.wf)
  def test_all_required_suites_explicit_in_both_modes(self):
   b=self.wf.split('\n  build:\n',1)[1].split('\n  validate-dual:\n',1)[0]
   p=self.wf.split('\n  publication-tests:\n',1)[1].split('\n  build:\n',1)[0]
   for mode in ('','-O '):
    self.assertIn('python3 '+mode+'-m unittest -v test_publication.py test_workflow_gate.py',p)
-   for suite in ('prefs/test_prefs.py prefs/test_persistence.py','test_verify.py'):
+   for suite in ('prefs/test_prefs.py prefs/test_persistence.py','test_verify.py','test_home_runtime.py prefs/test_home_diagnostics.py'):
     command='python3 '+mode+'-m unittest -v '+suite
     self.assertIn(command,b);self.assertLess(b.index(command),b.index('gmake package'))
   self.assertNotIn('unittest discover',self.wf)

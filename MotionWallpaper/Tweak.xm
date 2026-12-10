@@ -20,10 +20,35 @@
 #import <os/log.h>
 #import <time.h>
 
-// Fixed numeric-only v2 caches. No object identity or media is retained here.
+// Fixed numeric-only v3 caches; the generic v2 ring below is unchanged.
 static uint64_t PMSceneDiagnostics[PM_DIAG_SCENE_COUNT];
 static int PMDiagnosticExtraTokens[PM_DIAG_EXTRA_COUNT];
 static uint64_t PMDiagnosticExtras[PM_DIAG_EXTRA_COUNT];
+static BOOL PMHomeFrontEventPending;
+static uint32_t PMHomeHistorySequence;
+static unsigned PMHomeHistoryCount, PMHomeHistoryNext;
+static uint64_t PMHomeHistoryLastA, PMHomeHistoryLastB;
+static BOOL PMHomeHistoryLastKnown;
+// Pure numeric joint-ring packer. No admission state is changed or consulted.
+static BOOL PMDiagnosticHomeRecord(uint64_t payload, uint64_t context, uint32_t seconds) {
+    uint64_t key = (payload & UINT64_C(0xffffffff)) & ~(UINT64_C(31) << 3);
+    context &= PM_DIAG_HOME_CONTEXT_MASK & ~PM_DIAG_HOME_CONTEXT_RESERVED_MASK;
+    // Every observed actual front event is retained, even consecutive identical
+    // callbacks; unchanged reconcile/safety observations alone are deduplicated.
+    if (!(context & (UINT64_C(1) << 37)) && PMHomeHistoryLastKnown &&
+        PMHomeHistoryLastA == key && PMHomeHistoryLastB == context) return NO;
+    PMHomeHistoryLastKnown = YES; PMHomeHistoryLastA = key; PMHomeHistoryLastB = context;
+    if (PMHomeHistorySequence != UINT32_MAX) ++PMHomeHistorySequence;
+    uint64_t sequence = PMHomeHistorySequence & UINT64_C(65535);
+    PMDiagnosticExtras[PM_DIAG_EXTRA_HOME_A_BASE + PMHomeHistoryNext] = (payload & UINT64_C(0xffffffff)) |
+        (sequence << 32) | ((uint64_t)(seconds > 65535 ? 65535 : seconds) << 48);
+    PMDiagnosticExtras[PM_DIAG_EXTRA_HOME_B_BASE + PMHomeHistoryNext] = context | (sequence << 48);
+    PMHomeHistoryNext = (PMHomeHistoryNext + 1) % PM_DIAG_HOME_HISTORY_CAPACITY;
+    if (PMHomeHistoryCount < PM_DIAG_HOME_HISTORY_CAPACITY) ++PMHomeHistoryCount;
+    PMDiagnosticExtras[PM_DIAG_EXTRA_HOME_META] = PMHomeHistoryCount |
+        ((uint64_t)PMHomeHistoryNext << 8) | ((uint64_t)PMHomeHistorySequence << 16);
+    return YES;
+}
 static uint32_t PMHistorySequence;
 static unsigned PMHistoryCount, PMHistoryNext;
 // Polls share per-scene state keys; other records break that state run.
@@ -615,6 +640,8 @@ static BOOL PMLifecycleFlag(NSString *scene) {
         [scene isEqualToString:@"control"] ? PMControlVisible : NO;
 }
 static void PMRecordSceneEvent(unsigned event, NSString *scene, UIViewController *owner = nil, BOOL retired = NO) {
+    // Observational only: do not replace the original global event or its flags.
+    if (event == PMDiagEventFrontChanged) PMHomeFrontEventPending = YES;
     NSUInteger index = scene ? [PMScenes() indexOfObject:scene] : 6;
     if (index > 6) return;
     UIViewController *current = scene ? PMController(scene) : nil;
@@ -928,6 +955,49 @@ static void PMMergeMount(NSUInteger index, unsigned reason) {
         PMSceneDiagnostics[index] |= (uint64_t)reason << 48;
     }
 }
+// Diagnostic-only, typed canonical probe: no owner adoption, view loading or
+// hierarchy discovery. Availability describes the selected singleton getter,
+// not the existence of either the singleton or its canonical Home controller.
+static unsigned PMDiagnosticHomeKind(UIViewController *controller) {
+    if (!controller) return 0;
+    if (PMKind(controller, @"SBHomeScreenViewController")) return 1;
+    if (PMKind(controller, @"SBIconController")) return 2;
+    return 3;
+}
+static void PMCaptureHomeDiagnostic(uint64_t reconcileContext, BOOL controlCover, BOOL cover, BOOL home, BOOL retired) {
+    Class iconsClass = NSClassFromString(@"SBIconController");
+    NSString *singleton = class_getClassMethod(iconsClass, NSSelectorFromString(@"sharedInstanceIfExists")) ?
+        @"sharedInstanceIfExists" : @"sharedInstance";
+    BOOL singletonGetter = PMHasObjectGetter(iconsClass, singleton);
+    id icons = singletonGetter ? PMObject(iconsClass, singleton) : nil;
+    id candidate = PMHasObjectGetter(icons, @"homeScreenViewController") ? PMObject(icons, @"homeScreenViewController") : nil;
+    UIViewController *canonical = [candidate isKindOfClass:UIViewController.class] ? candidate : nil;
+    UIViewController *current = PMHomeController;
+    UIView *view = current.viewIfLoaded;
+    UIScene *scene = view.window.windowScene;
+    BOOL visible = PMVisible(view);
+    BOOL registered = view && [[PMHosts objectForKey:view] isEqualToString:@"home"];
+    uint64_t state = PMSceneDiagnostics[4];
+    uint64_t context = (reconcileContext & UINT64_C(8191)) |
+        (singletonGetter ? 1ULL << 13 : 0) | (canonical ? 1ULL << 14 : 0) |
+        (current ? 1ULL << 15 : 0) | (canonical && current && canonical == current ? 1ULL << 16 : 0) |
+        (view ? 1ULL << 17 : 0) | (registered ? 1ULL << 18 : 0) | (visible ? 1ULL << 19 : 0) |
+        (PMHomeVisible ? 1ULL << 20 : 0) | (scene ? 1ULL << 21 : 0) |
+        (scene && scene.activationState == UISceneActivationStateForegroundActive ? 1ULL << 22 : 0) |
+        (scene && scene == PMHomeInactiveScene ? 1ULL << 23 : 0) |
+        (PMScreenKnown ? 1ULL << 24 : 0) | (PMScreenOn ? 1ULL << 25 : 0) |
+        (controlCover ? 1ULL << 26 : 0) | (cover ? 1ULL << 27 : 0) | (home ? 1ULL << 28 : 0) |
+        ((state & 1) ? 1ULL << 29 : 0) | ((state & 2) ? 1ULL << 30 : 0) | ((state & 4) ? 1ULL << 31 : 0) |
+        ((uint64_t)PMDiagnosticHomeKind(current) << 32) | ((uint64_t)PMDiagnosticHomeKind(canonical) << 34) |
+        (1ULL << 36) | (PMHomeFrontEventPending ? 1ULL << 37 : 0);
+    unsigned flags = (current ? 1 : 0) | (current && PMHomeVisible ? 2 : 0) | (visible ? 4 : 0) |
+        ((state & (1ULL << 5)) ? 8 : 0) | (PM_DIAG_SCENE_MOUNT(state) ? 16 : 0) |
+        ((state & (1ULL << 6)) ? 32 : 0) | ((state & (1ULL << 7)) ? 64 : 0) | (retired ? 128 : 0);
+    unsigned event = PMSafetyPass ? PMDiagEventSafety : PMDiagEventReconcile;
+    uint64_t payload = 4 | ((uint64_t)event << 3) | (PM_DIAG_SCENE_GATE(state) << 8) |
+        (PM_DIAG_SCENE_MOUNT(state) << 16) | ((uint64_t)flags << 24);
+    if (PMDiagnosticHomeRecord(payload, context, PMLastReconcileSeconds)) PMHomeFrontEventPending = NO;
+}
 static void PMReconcile(void) {
     if (!PMReady || PMReconciling || !NSThread.isMainThread) return;
     PMReconciling = YES;
@@ -1082,6 +1152,8 @@ static void PMReconcile(void) {
     for (NSUInteger i = 0; i < 6; ++i)
         PMRecordSceneEvent(PMSafetyPass ? PMDiagEventSafety : PMDiagEventReconcile, PMScenes()[i], nil, safetyRetired[i]);
     PMDiagnosticLog(6, -1, PMRuntimeDiagnostic & 0x3fffff, PMHosts.count, PMSlots.count);
+    // One fresh, sequential main-thread context; never classify front again.
+    PMCaptureHomeDiagnostic(context, controlCover, cover, home, safetyRetired[4]);
     PMPublishDiagnostics(NO);
     PMReconciling = NO;
 }

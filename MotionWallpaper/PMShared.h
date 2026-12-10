@@ -10,8 +10,8 @@
 #define PM_PACKAGE_IDENTIFIER @"com.penggg.motionwallpaper"
 #define PM_DISPLAY_NAME @"鹏的动态壁纸"
 #define PM_AUTHOR @"鹏gg"
-#define PM_VERSION @"0.1.4"
-#define PM_BUILD @"5"
+#define PM_VERSION @"0.1.5"
+#define PM_BUILD @"6"
 
 static NSString * const PMPreferenceDomain = PM_PREFS_DOMAIN;
 static NSString * const PMPreferencesDomain = PM_PREFS_DOMAIN;

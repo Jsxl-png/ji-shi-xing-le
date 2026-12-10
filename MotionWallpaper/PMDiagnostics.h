@@ -1,24 +1,36 @@
 #pragma once
-// Public, non-sensitive read-only runtime diagnostic protocol v2.
+// Public, non-sensitive read-only runtime diagnostic protocol v3.
 // No paths, file names, notification content or media identifiers are carried.
 #include <stdint.h>
-#define PM_DIAG_VERSION UINT64_C(2)
+#define PM_DIAG_VERSION UINT64_C(3)
 #define PM_DIAG_REQUEST "com.penggg.motionwallpaper/diagnostics.request"
 #define PM_DIAG_RESPONSE "com.penggg.motionwallpaper/diagnostics.response"
 #define PM_DIAG_RUNTIME "com.penggg.motionwallpaper/diagnostics.runtime"
 #define PM_DIAG_SCENE_PREFIX "com.penggg.motionwallpaper/diagnostics.scene."
 #define PM_DIAG_SCENE_COUNT 6
 // Preserve old token indices 0=request,1=runtime,2..7=scenes,8=response.
-// v2 indices9..76 use EXTRA_PREFIX and a decimal extra index0..67.
-#define PM_DIAG_EXTRA_PREFIX "com.penggg.motionwallpaper/diagnostics.v2.extra."
+// v3 keeps extras0..67 at the same indices and meanings, with a NEW prefix.
+// Extra i uses token9+i; all197 extras and all206 tokens are mandatory.
+#define PM_DIAG_EXTRA_PREFIX "com.penggg.motionwallpaper/diagnostics.v3.extra."
 #define PM_DIAG_EXTRA_CONTEXT 0
 #define PM_DIAG_EXTRA_HISTORY_META 1
 #define PM_DIAG_EXTRA_AGE 2
 #define PM_DIAG_EXTRA_CAPABILITIES 3
 #define PM_DIAG_EXTRA_HISTORY_BASE 4
 #define PM_DIAG_HISTORY_CAPACITY 64
-#define PM_DIAG_EXTRA_COUNT (PM_DIAG_EXTRA_HISTORY_BASE + PM_DIAG_HISTORY_CAPACITY)
+#define PM_DIAG_HOME_HISTORY_CAPACITY 64
+#define PM_DIAG_EXTRA_HOME_A_BASE 68
+#define PM_DIAG_EXTRA_HOME_B_BASE 132
+#define PM_DIAG_EXTRA_HOME_META 196
+#define PM_DIAG_EXTRA_COUNT 197
 #define PM_DIAG_TOKEN_COUNT (9 + PM_DIAG_EXTRA_COUNT)
+#define PM_DIAG_HOME_CONTEXT_MASK UINT64_C(0x0000ffffffffffff)
+#define PM_DIAG_HOME_CONTEXT_RESERVED_MASK UINT64_C(0x0000ffc000000000)
+#define PM_DIAG_HISTORY_META_RESERVED_MASK UINT64_C(0xffff00000000c080)
+#define PM_DIAG_HOME_PAIR_SEQUENCE(a) (((a) >> 32) & UINT64_C(65535))
+#define PM_DIAG_HOME_CONTEXT_SEQUENCE(b) (((b) >> 48) & UINT64_C(65535))
+#define PM_DIAG_HOME_CURRENT_KIND(b) (((b) >> 32) & UINT64_C(3))
+#define PM_DIAG_HOME_CANONICAL_KIND(b) (((b) >> 34) & UINT64_C(3))
 #define PM_DIAG_SCENE_GATE(v) (((v) >> 40) & UINT64_C(255))
 #define PM_DIAG_SCENE_MOUNT(v) (((v) >> 48) & UINT64_C(255))
 // Scene56..63 remain zero. Gate is the first applicable admission rejection;
@@ -89,11 +101,46 @@ enum PMDiagnosticEvent {
 // seconds48..63 (saturates65535; do not claim exact age after saturation).
 // Record only relevant existing real events or changes in cached gate/mount
 // state, with deduplication; no new polling, filesystem reads or playback.
-// v2 all68 extra states are mandatory and covered by response invalidation,
+// v3 all197 extra states are mandatory and covered by response invalidation,
 // the non-evicting consumed-nonce registry, and before/after nonce checks.
 // A diagnostic request must only export caches + monotonic time, never invoke
 // reconcile/adopt/discovery/mount/file checks/players. No paths, identifiers,
 // object addresses, media hashes, view text or screenshots in any field.
+//
+// Dedicated Home joint-context physical ring: extra68..131=A,132..195=B,
+// extra196=meta; independent of the unchanged generic ring4..67/meta1.
+// A has EXACTLY the generic record layout above (scene=4, event=1 or18).
+// Meta has the SAME count/next/saturating full32 layout; reserved bits zero.
+// Walk (next+64-count)%64 then count slots, NEVER sort by sequence/time.
+// B low48 is context; high16 MUST equal A sequence16, including wrap/saturation.
+// B0..12 = extra0 low13 from THIS real reconcile (no second classifier).
+// B13 = selected SBIconController singleton getter is typed/available;
+// B14 = canonical homeScreenViewController returned a UIViewController;
+// B15 = current Home UIViewController known; B16 = both known AND identical;
+// B17 = current viewIfLoaded nonnil; B18 = that view registered as Home owner;
+// B19 = current view visible; B20 = existing Home lifecycle latch;
+// B21 = current view windowScene known; B22 = that scene foregroundActive;
+// B23 = known scene equals Home inactive-scene reference;
+// B24 = screen known; B25 = screen on; B26 = existing controlCover;
+// B27 = existing lockCover; B28 = existing aggregate Home condition;
+// B29 = scene enabled; B30 = lexical selection; B31 = cached fileOK.
+// B32..33=current kind,34..35=canonical kind: 0=unknown,1=SBHomeScreenVC,
+// 2=SBIconController,3=other UIViewController. B36=fresh reconcile context=1;
+// B37=actual front callback observed since previous captured sample;
+// B38..47 reserved ZERO. Unknown canonical does NOT imply unequal/no-host.
+// B13 alone does not promise a nonnil singleton or downstream home getter;
+// canonical knowledge requires a typed home getter AND a UIViewController result.
+// A flags describe the CURRENT Home controller and FINAL cached scene aggregate;
+// no gate filters sampling, including gate13. Main-thread reads are sequential in
+// ONE existing reconcile, NOT a system-atomic observation. Event callbacks can be
+// missing/reordered; B37 means observed since capture, NOT causal association.
+// Dedup compares A low32 (ignoring reconcile/safety event distinction) AND B low48;
+// thus changed front/canonical/scene context survives even with unchanged gate13.
+// Front marker clears only after capture, never on requests; observed actual
+// front callbacks force capture even if consecutive contexts match. A subsequent
+// zero marker may produce one more sample. Identical safety observations dedup.
+// Client must reject malformed meta/A/B, reserved bits or pair-tag mismatch as
+// INVALID, not an empty ring. Runtime version MUST be3: never mix v2 snapshots.
 // Scene order: notification, notificationOptions, notificationClear, lock, home, control.
 #define PM_DIAG_BIT(n) (UINT64_C(1) << (n))
 #define PM_DIAG_INJECTED PM_DIAG_BIT(8)

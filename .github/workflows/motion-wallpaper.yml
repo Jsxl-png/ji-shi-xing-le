@@ -1,5 +1,6 @@
-name: Build Peng Motion Wallpaper 0.1.4 Build5 Dual Native
-# 0.1.4 / build5: only ordinary rootless + native RootHide, iOS 15.0–17.0.
+name: Build Peng Motion Wallpaper 0.1.5 Build6 Diagnostic Dual Native
+# 0.1.5 / build6 diagnostic experiment: NOT a repaired-background release.
+# Only joint Home context telemetry changes; pristine build5 behavior preserved.
 # Both variants contain real arm64 + arm64e Mach-O; neither is a converted DEB.
 # Archive gate fix: accept the real dpkg '.' directory root, never files/links or duplicate aliases.
 # Clean-CI icon regression: store artwork is an external release asset, not a bundle resource.
@@ -28,7 +29,7 @@ defaults:
     shell: bash
 
 env:
-  RELEASE_TAG: peng-motionwallpaper-build-5
+  RELEASE_TAG: peng-motionwallpaper-build-6
   THEOS_COMMIT: 958fea4f779943505b15b93c88bb4db8d97b346d
   SDK_COMMIT: 0222fd5413cf4b9af096f37b4621afa2688572f7
   LIBSANDY_HEADER_COMMIT: 9c77311172485e92bf0c439391be5a9565c877e4
@@ -128,6 +129,8 @@ jobs:
           python3 -O -m unittest -v prefs/test_prefs.py prefs/test_persistence.py
           python3 -m unittest -v test_verify.py
           python3 -O -m unittest -v test_verify.py
+          python3 -m unittest -v test_home_runtime.py prefs/test_home_diagnostics.py
+          python3 -O -m unittest -v test_home_runtime.py prefs/test_home_diagnostics.py
           python3 verify_source.py --scheme "$THEOS_PACKAGE_SCHEME"
           gmake clean THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5
           gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"

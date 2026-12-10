@@ -346,7 +346,6 @@ void LSBGToastShow(NSString *text) {
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
     @try {
         PHPickerResult *res = results.firstObject;
-        UIViewController *vc = self.vc;
         if (!res) {
             [picker dismissViewControllerAnimated:YES completion:nil];
             [self finish:nil error:[NSError errorWithDomain:@"LSBG" code:2 userInfo:@{NSLocalizedDescriptionKey: @"未选择素材"}]];

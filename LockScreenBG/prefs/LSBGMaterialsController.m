@@ -25,7 +25,7 @@ __attribute__((constructor)) static void LSBGKeepMaterialsClass(void) {
     return [self initWithStyle:UITableViewStyleInsetGrouped];
 }
 - (instancetype)initWithNibName:(NSString *)nib bundle:(NSBundle *)b {
-    return [self initWithStyle:UITableViewStyleInsetGrouped];
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
 }
 
 - (void)viewDidLoad {

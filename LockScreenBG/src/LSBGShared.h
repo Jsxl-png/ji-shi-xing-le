@@ -65,7 +65,7 @@ static inline NSString *LSBGInstalledPath(NSString *path) {
 }
 
 #include <math.h>
-static BOOL LSBGBoolValue(id v, BOOL fallback) {
+static inline BOOL LSBGBoolValue(id v, BOOL fallback) {
     @try {
         if ([v isKindOfClass:NSNumber.class]) {
             double d = [v doubleValue];

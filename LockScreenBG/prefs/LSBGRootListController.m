@@ -2,14 +2,6 @@
 #import "LSBGCommon.h"
 #import "LSBGPickerController.h"
 
-// 青绿色（teal）—— 深浅模式都看得清（沿用微信输入法工具栏同款）
-static UIColor *LSBGTealColor(void) {
-    return [UIColor colorWithRed:26.0 / 255.0
-                           green:185.0 / 255.0
-                            blue:160.0 / 255.0
-                           alpha:1.0];
-}
-
 // 面包 bundle 里的红色恐龙头像，多路径兜底
 static UIImage *LSBGDinoImage(void) {
     static UIImage *img = nil;

@@ -1,0 +1,9 @@
+Package: com.peng.vsblockscreen
+Name: 鹏的锁屏视频
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Lock-screen-only video wallpaper. Design target iOS 15-17.3; device compatibility requires testing.
+Maintainer: Peng
+Author: Peng
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)

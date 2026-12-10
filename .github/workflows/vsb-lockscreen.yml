@@ -1,0 +1,149 @@
+name: VSBLockScreen native packages
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'VSBLockScreen/**'
+      - '.github/workflows/vsb-lockscreen.yml'
+  pull_request:
+    paths:
+      - 'VSBLockScreen/**'
+      - '.github/workflows/vsb-lockscreen.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vsb-lockscreen-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: VSBLockScreen
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Source and real parser negative-fixture gates (not a native build)
+        run: |
+          set -euo pipefail
+          python3 tools/verify_source.py
+          python3 tools/test_verifiers.py
+          python3 -m py_compile tools/*.py
+          bash -n tools/setup_native.sh
+
+  native:
+    needs: source
+    runs-on: macos-15
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [rootless, roothide]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fixed official Theos and Xcode 16.4 setup
+        run: bash tools/setup_native.sh '${{ matrix.scheme }}'
+      - name: Native compilation, packaging, and strict payload gate
+        env:
+          SCHEME: ${{ matrix.scheme }}
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test -z "${PREFIX:-}"
+          test -z "${TARGET_CC:-}"
+          test -z "${TARGET_CXX:-}"
+          python3 tools/verify_source.py
+          make clean
+          make package FINALPACKAGE=1 2>&1 | tee "native-build-$SCHEME.log"
+          shopt -s nullglob
+          debs=(packages/*.deb)
+          test "${#debs[@]}" -eq 1
+          mkdir -p artifacts
+          python3 tools/verify_package.py "${debs[0]}" --scheme "$SCHEME" --native --source . --json "artifacts/verification-$SCHEME.json"
+          cp "${debs[0]}" artifacts/
+          cp "native-toolchain-$SCHEME.txt" "native-build-$SCHEME.log" artifacts/
+          (cd artifacts && shasum -a 256 *.deb > "SHA256SUMS-$SCHEME.txt")
+      - name: Upload only fully verified packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vsb-lockscreen-${{ matrix.scheme }}-${{ github.run_number }}
+          path: VSBLockScreen/artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve native failure diagnostics only
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vsb-lockscreen-failure-${{ matrix.scheme }}-${{ github.run_number }}
+          path: |
+            VSBLockScreen/native-toolchain-*.txt
+            VSBLockScreen/native-build-*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  prerelease:
+    needs: [source, native]
+    if: github.repository == 'Jsxl-png/ji-shi-xing-le' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vsb-lockscreen-rootless-${{ github.run_number }}
+          path: release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vsb-lockscreen-roothide-${{ github.run_number }}
+          path: release-assets
+      - name: Exact current head only; unique prerelease; no tag/release replacement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          tag="vsb-lockscreen-0.1.0-build$RUN_NUMBER"
+          encoded_branch=$(python3 -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["BRANCH"],safe=""))')
+          head=$(gh api "repos/$GH_REPO/commits/$encoded_branch" --jq .sha)
+          test "$head" = "$EXPECTED_SHA" || { echo 'Branch advanced; refuse stale release'; exit 1; }
+          # 404 is the ONLY absence accepted; network/auth errors must fail closed.
+          for endpoint in "git/ref/tags/$tag" "releases/tags/$tag"; do
+            if gh api "repos/$GH_REPO/$endpoint" > /dev/null 2> api-error.txt; then
+              echo 'Tag/release already exists; refusing any overwrite' >&2
+              exit 1
+            else
+              rg -q 'HTTP 404' api-error.txt || { cat api-error.txt >&2; exit 1; }
+            fi
+          done
+          test -s release-assets/SHA256SUMS-rootless.txt
+          test -s release-assets/SHA256SUMS-roothide.txt
+          test -s release-assets/verification-rootless.json
+          test -s release-assets/verification-roothide.json
+          (cd release-assets && sha256sum -c SHA256SUMS-rootless.txt && sha256sum -c SHA256SUMS-roothide.txt)
+          shopt -s nullglob
+          debs=(release-assets/*.deb)
+          test "${#debs[@]}" -eq 2
+          head=$(gh api "repos/$GH_REPO/commits/$encoded_branch" --jq .sha)
+          test "$head" = "$EXPECTED_SHA"
+          # Atomic ref creation: fail on an existing/racing tag, never force/update it.
+          gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$EXPECTED_SHA" > /dev/null
+          head=$(gh api "repos/$GH_REPO/commits/$encoded_branch" --jq .sha)
+          test "$head" = "$EXPECTED_SHA" || { echo 'Branch advanced after tag reservation; no release created'; exit 1; }
+          gh release create "$tag" release-assets/* --verify-tag --target "$EXPECTED_SHA" --prerelease --title "鹏的锁屏视频 0.1.0 · build $RUN_NUMBER" --notes "Native Xcode-built ordinary Rootless and native RootHide packages. Design target iOS 15–17.3; NOT a device compatibility guarantee. RootHide package is not a relabeled/conversion package. Review verification JSON, SHA256SUMS and native toolchain logs before installation. Exact source commit: $EXPECTED_SHA. No automatic installation or SpringBoard restart."

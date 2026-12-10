@@ -1,0 +1,8 @@
+.theos/
+packages/
+artifacts/
+__pycache__/
+*.pyc
+.DS_Store
+# Root.plist remains canonical in prefs/; no second generated tracked copy.
+prefs/Resources/Root.plist

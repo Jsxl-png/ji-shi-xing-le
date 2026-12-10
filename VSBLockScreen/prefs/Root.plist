@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>title</key><string>VSBLockScreen</string>
+<key>items</key><array>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>锁屏视频</string>
+<key>footerText</key><string>仅在锁屏播放。先导入视频，在视频库预览并应用，再打开启用开关。默认关闭、默认静音。</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用锁屏视频</string><key>key</key><string>enabled</string><key>default</key><false/><key>get</key><string>readPrefValue:</string><key>set</key><string>setPrefValue:forSpecifier:</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>声音</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用视频声音</string><key>key</key><string>soundEnabled</string><key>default</key><false/><key>get</key><string>readPrefValue:</string><key>set</key><string>setPrefValue:forSpecifier:</string></dict>
+<dict><key>cell</key><string>PSSliderCell</string><key>label</key><string>视频音量</string><key>key</key><string>volume</string><key>default</key><real>0.5</real><key>min</key><real>0</real><key>max</key><real>1</real><key>get</key><string>readPrefValue:</string><key>set</key><string>setPrefValue:forSpecifier:</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>导入与管理</string><key>footerText</key><string>支持 MP4、MOV、M4V；每个文件最多 256 MiB，每次一个。云端文件请先下载。导入时可用右上角按钮取消。</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>从相册导入视频</string><key>action</key><string>importFromPhotos</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>从文件 App 导入视频</string><key>action</key><string>importFromFiles</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>视频库、预览与应用到锁屏</string><key>action</key><string>openVideoLibrary</string></dict>
+</array></dict></plist>

@@ -97,7 +97,7 @@ jobs:
           python3 build-support/verify_source.py .
           python3 build-support/prepare_variant.py . --scheme "$THEOS_PACKAGE_SCHEME"
           gmake clean THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5
-          gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"
+          gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e" THEOS_PLATFORM_DEB_COMPRESSION_TYPE=xz
           shopt -s nullglob
           packages=(packages/*.deb)
           test "${#packages[@]}" -eq 1

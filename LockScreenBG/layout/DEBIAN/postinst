@@ -1,0 +1,4 @@
+#!/bin/sh
+# No deletion of other tweaks, no chmod/chown, no forced respring.
+set -eu
+exit 0

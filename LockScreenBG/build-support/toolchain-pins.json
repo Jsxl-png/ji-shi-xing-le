@@ -1,0 +1,22 @@
+{
+  "theos": {
+    "repository": "roothide/theos",
+    "commit": "958fea4f779943505b15b93c88bb4db8d97b346d"
+  },
+  "sdk": {
+    "repository": "theos/sdks",
+    "commit": "0222fd5413cf4b9af096f37b4621afa2688572f7",
+    "version": "16.5"
+  },
+  "preferences_link_interface": {
+    "repository": "roothide/Dopamine-roothide",
+    "commit": "9617d75f476423fdfd33477299c8a1349eb6f375",
+    "path": "Application/Frameworks/Preferences.framework/Preferences.tbd",
+    "sha256": "003583cb796ce78978a33ed5b3a28de27d963773aaf3b5d3691413e1bf7e0132",
+    "bytes": 96898
+  },
+  "minimum_ios": "15.0",
+  "rootless_arch": "iphoneos-arm64",
+  "roothide_arch": "iphoneos-arm64e",
+  "roothide_provider": "roothide (>= 0.0.9)"
+}

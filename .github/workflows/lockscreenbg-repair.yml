@@ -1,0 +1,161 @@
+name: LockScreenBG Six-Scene Repair1 Dual Native TEST
+'on':
+  push:
+    branches: [main]
+    paths: ['LockScreenBG/**', '.github/workflows/lockscreenbg-repair.yml']
+  workflow_dispatch:
+    inputs:
+      publish_test:
+        description: 'Publish strictly validated TEST packages; not a six-scene device repair claim'
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: lockscreenbg-repair-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  THEOS_COMMIT: 958fea4f779943505b15b93c88bb4db8d97b346d
+  SDK_COMMIT: 0222fd5413cf4b9af096f37b4621afa2688572f7
+  PREFS_COMMIT: 9617d75f476423fdfd33477299c8a1349eb6f375
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Offline build and archive safety tests
+        working-directory: LockScreenBG/build-support
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v test_build.py
+          python3 -O -m unittest -v test_build.py
+          python3 verify_source.py ..
+  native:
+    needs: source
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [rootless, roothide]
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_PACKAGE_SCHEME: ${{ matrix.scheme }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install host tools
+        run: brew install ldid xz dpkg make
+      - name: Install pinned native Theos and SDK
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/roothide/theos.git "$THEOS"
+          git -C "$THEOS" checkout --detach "$THEOS_COMMIT"
+          test "$(git -C "$THEOS" rev-parse HEAD)" = "$THEOS_COMMIT"
+          git -C "$THEOS" submodule sync --recursive
+          git -C "$THEOS" submodule update --init --recursive --jobs 4
+          # shellcheck disable=SC2016
+          git -C "$THEOS" submodule foreach --recursive 'test "$(git rev-parse HEAD)" = "$sha1"'
+          git clone --no-checkout --filter=blob:none https://github.com/theos/sdks.git "$RUNNER_TEMP/sdk"
+          git -C "$RUNNER_TEMP/sdk" sparse-checkout init --cone
+          git -C "$RUNNER_TEMP/sdk" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$RUNNER_TEMP/sdk" checkout --detach "$SDK_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/sdk" rev-parse HEAD)" = "$SDK_COMMIT"
+          mkdir -p "$THEOS/sdks"
+          cp -R "$RUNNER_TEMP/sdk/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          sw_vers
+          xcrun clang --version
+          xcodebuild -version
+          gmake --version
+      - name: Install pinned Preferences link-only interface
+        run: |
+          set -euo pipefail
+          git clone --no-checkout --filter=blob:none https://github.com/roothide/Dopamine-roothide.git "$RUNNER_TEMP/preferences-source"
+          git -C "$RUNNER_TEMP/preferences-source" sparse-checkout init --cone
+          git -C "$RUNNER_TEMP/preferences-source" sparse-checkout set Application/Frameworks/Preferences.framework
+          git -C "$RUNNER_TEMP/preferences-source" checkout --detach "$PREFS_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/preferences-source" rev-parse HEAD)" = "$PREFS_COMMIT"
+          FILE="$RUNNER_TEMP/preferences-source/Application/Frameworks/Preferences.framework/Preferences.tbd"
+          test "$(shasum -a 256 "$FILE" | cut -d ' ' -f 1)" = 003583cb796ce78978a33ed5b3a28de27d963773aaf3b5d3691413e1bf7e0132
+          test -f "$THEOS/include/Preferences/PSListController.h"
+          mkdir -p "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
+          cp "$FILE" "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework/Preferences.tbd"
+          # No private framework binary or external runtime is copied into the package.
+      - name: Build isolated native package and strictly verify
+        working-directory: LockScreenBG
+        run: |
+          set -euo pipefail
+          python3 build-support/verify_source.py .
+          python3 build-support/prepare_variant.py . --scheme "$THEOS_PACKAGE_SCHEME"
+          gmake clean THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5
+          gmake package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME="$THEOS_PACKAGE_SCHEME" SDKVERSION=16.5 TARGET=iphone:clang:16.5:15.0 ARCHS="arm64 arm64e"
+          shopt -s nullglob
+          packages=(packages/*.deb)
+          test "${#packages[@]}" -eq 1
+          python3 build-support/normalize_package.py "${packages[0]}" --scheme "$THEOS_PACKAGE_SCHEME"
+          python3 build-support/verify_package.py "${packages[0]}" --scheme "$THEOS_PACKAGE_SCHEME" > native-verification.json
+          OUT="$GITHUB_WORKSPACE/out/$THEOS_PACKAGE_SCHEME"
+          mkdir -p "$OUT"
+          cp "${packages[0]}" "$OUT/"
+          cp native-verification.json "$OUT/"
+          (cd "$OUT" && shasum -a 256 ./*.deb native-verification.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LockScreenBG-${{ matrix.scheme }}-${{ github.sha }}
+          path: out/${{ matrix.scheme }}/*
+          if-no-files-found: error
+  assemble:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: LockScreenBG-rootless-${{ github.sha }}
+          path: incoming/rootless
+      - uses: actions/download-artifact@v4
+        with:
+          name: LockScreenBG-roothide-${{ github.sha }}
+          path: incoming/roothide
+      - name: Recheck BOTH native packages and generate exact release manifest
+        run: |
+          set -euo pipefail
+          python3 LockScreenBG/build-support/assemble.py incoming release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LockScreenBG-dual-native-verified-${{ github.sha }}
+          path: release/*
+          if-no-files-found: error
+  publish-test:
+    needs: assemble
+    if: ${{ github.repository == 'Jsxl-png/ji-shi-xing-le' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish_test)) && needs.assemble.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LockScreenBG-dual-native-verified-${{ github.sha }}
+          path: release
+      - name: Publish a new uniquely identified prerelease, never overwrite old tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum --check SHA256SUMS)
+          TAG="lockscreenbg-2.6.2-repair1-$RUN_ID"
+          gh release create "$TAG" release/* --target "$SOURCE_COMMIT" --prerelease --title 'LockScreenBG 2.6.2 repair1 — 双原生测试包，未获六场景真机验证' --notes 'This is a native Rootless + native RootHide TEST build. Static/package checks are not proof of UIKit visibility, decode success, touch safety or device compatibility. Do not install on a primary device. Ordinary rootless is not RootHide. No claim that all six backgrounds work.'

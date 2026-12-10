@@ -1,0 +1,11 @@
+Package: com.saoqiang.lockscreenbg
+Name: 锁屏背景通知·合集
+Version: 2.6.2~repair1
+Architecture: iphoneos-arm64
+Maintainer: 骚强
+Author: 骚强
+Section: Tweaks
+Depends: mobilesubstrate | ellekit, preferenceloader, firmware (>= 15.0)
+Replaces: com.wxk.lockscreenbg, com.hchdjej.lsmv, com.hchdjej.lnb
+Conflicts: com.wxk.lockscreenbg, com.hchdjej.lsmv, com.hchdjej.lnb
+Description: Six-scene source repair candidate. Device verification required.

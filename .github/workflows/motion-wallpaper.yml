@@ -73,7 +73,25 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Install build tools
-        run: brew install ldid xz dpkg make
+        run: |
+          set -euo pipefail
+          # macos-15-intel images may retain a stale OpenSSL 1.1 link.
+          # Remove only that Homebrew-owned link before installing OpenSSL 3;
+          # do not overwrite arbitrary files or alter the source/runtime.
+          BREW_PREFIX="$(brew --prefix)"
+          OPENSSL_LINK="$BREW_PREFIX/bin/openssl"
+          if [[ -L "$OPENSSL_LINK" ]] && [[ "$(readlink "$OPENSSL_LINK")" == "$BREW_PREFIX/opt/openssl@1.1/bin/openssl" ]]; then
+            brew unlink openssl@1.1
+            if [[ -e "$OPENSSL_LINK" || -L "$OPENSSL_LINK" ]]; then
+              echo 'OpenSSL 1.1 unlink did not remove the confirmed conflict' >&2
+              exit 1
+            fi
+          fi
+          brew install ldid xz dpkg make
+          for TOOL in ldid xz dpkg-deb gmake; do command -v "$TOOL"; done
+          xz --version
+          dpkg-deb --version
+          gmake --version
       - name: Install pinned native Theos and SDK 16.5 source
         run: |
           set -euo pipefail
@@ -246,7 +264,7 @@ jobs:
             esac
             debs=(release/*_"$ARCH".deb)
             if (( ${#debs[@]} != 1 )); then echo 'Exactly one validated DEB per native scheme required' >&2; exit 1; fi
-            python3 MotionWallpaper/verify_deb.py "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengMotionWallpaper-icon.png --expected-tag "$RELEASE_TAG"
+            python3 MotionWallpaper/verify_deb.py "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengMotionWallpaper-icon.png" --expected-tag "$RELEASE_TAG"
           done
           (cd release && sha256sum --check SHA256SUMS)
           python3 MotionWallpaper/build-support/prepare_publication.py --directory release --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/motion-publication.json"

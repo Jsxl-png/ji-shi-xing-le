@@ -264,7 +264,7 @@ jobs:
             esac
             debs=(release/*_"$ARCH".deb)
             if (( ${#debs[@]} != 1 )); then echo 'Exactly one validated DEB per native scheme required' >&2; exit 1; fi
-            python3 MotionWallpaper/verify_deb.py "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengMotionWallpaper-icon.png" --expected-tag "$RELEASE_TAG"
+            python3 MotionWallpaper/verify_deb.py "${debs[0]}" --scheme "$SCHEME" --store-icon release/PengMotionWallpaper-icon.png --expected-tag "$RELEASE_TAG"
           done
           (cd release && sha256sum --check SHA256SUMS)
           python3 MotionWallpaper/build-support/prepare_publication.py --directory release --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/motion-publication.json"

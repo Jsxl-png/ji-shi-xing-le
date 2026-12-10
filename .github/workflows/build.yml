@@ -1,7 +1,14 @@
 name: Build Rootless DEB
-on:
+'on':
   push:
     branches: [main]
+    paths:
+      - 'Makefile'
+      - 'Magnifier.m'
+      - 'PengMagnifier.plist'
+      - 'control'
+      - 'prefs/**'
+      - 'layout/Library/PreferenceLoader/Preferences/PengMagnifier.plist'
   workflow_dispatch:
 permissions:
   contents: write

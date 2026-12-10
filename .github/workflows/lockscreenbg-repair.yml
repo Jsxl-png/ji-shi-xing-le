@@ -85,7 +85,8 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/preferences-source" rev-parse HEAD)" = "$PREFS_COMMIT"
           FILE="$RUNNER_TEMP/preferences-source/Application/Frameworks/Preferences.framework/Preferences.tbd"
           test "$(shasum -a 256 "$FILE" | cut -d ' ' -f 1)" = 003583cb796ce78978a33ed5b3a28de27d963773aaf3b5d3691413e1bf7e0132
-          test -f "$THEOS/include/Preferences/PSListController.h"
+          test -f "$THEOS/vendor/include/Preferences/PSListController.h"
+          test -f "$THEOS/vendor/include/Preferences/PSSpecifier.h"
           mkdir -p "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
           cp "$FILE" "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework/Preferences.tbd"
           # No private framework binary or external runtime is copied into the package.

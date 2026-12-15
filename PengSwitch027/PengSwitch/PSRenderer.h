@@ -6,7 +6,7 @@
 
 // A separate Objective-C class in each binary avoids runtime/Preferences collisions.
 #ifndef PS_RENDERER_CLASS
-#define PS_RENDERER_CLASS PSRuntimeRenderer
+#define PS_RENDERER_CLASS PengSwitchCoreRenderer
 #endif
 
 // The existing runtime hides its decoration while native dragging is in charge

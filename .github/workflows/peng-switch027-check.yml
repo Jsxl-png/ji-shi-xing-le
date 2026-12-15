@@ -1,4 +1,4 @@
-name: PengSwitch 0.2.7 build 10 - verify only
+name: PengSwitch 0.2.8 build 11 - verify only
 'on':
   workflow_dispatch:
 permissions:
@@ -17,7 +17,7 @@ env:
 
 jobs:
   source:
-    name: Check build 10 source and offline contracts
+    name: Check build 11 source and offline contracts
     if: ${{ github.repository == 'Jsxl-png/ji-shi-xing-le' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -60,6 +60,8 @@ jobs:
           python-version: '3.12'
       - name: Verify clean checkout before setup
         run: python3 -B PengSwitch027/verify_source027.py
+      - name: Test binary plist to theme and scene lookup with Foundation
+        run: python3 -B PengSwitch027/test_foundation.py
       - name: Install build tools
         run: brew install ldid xz dpkg make
       - name: Install pinned native Theos and SDK 16.5 source
@@ -115,7 +117,7 @@ jobs:
           bash PengSwitch027/build_native027.sh "$THEOS_PACKAGE_SCHEME" "$GITHUB_WORKSPACE/out/$THEOS_PACKAGE_SCHEME"
       - uses: actions/upload-artifact@v4
         with:
-          name: PengSwitch027-b10-${{ matrix.scheme }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: PengSwitch027-b11-${{ matrix.scheme }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: out/${{ matrix.scheme }}/*
           if-no-files-found: error
           retention-days: 7

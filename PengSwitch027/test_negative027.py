@@ -10,12 +10,15 @@ def run(root,expected='',option=''):
     args=[sys.executable,'-B']+([option] if option else [])+['verify_source027.py',str(root)]
     res=subprocess.run(args,text=True,capture_output=True)
     if not expected:
-        assert not res.returncode and 'PASS: 0.2.7' in res.stdout,res.stderr
+        assert not res.returncode and 'PASS: 0.2.8' in res.stdout,res.stderr
         return
     assert res.returncode and expected in res.stderr.splitlines()[-1], (expected,res.stdout,res.stderr[-600:])
     print('REJECT:',expected)
 
 cases=[
+ ('prefs/PSPrefs.m','PSNotifyCommit(); // reselect','// reselect','refresh on reselect'),
+ ('PSTheme.h','for (NSString *scene in PSReferenceThemeNames())','for (NSString *scene in @[])','direct theme lookup'),
+ ('prefs/PSPrefs.m','appliedToSwitch:self.toggles[@"enabled"]','appliedToSwitch:self.previewSwitch','use real switch'),
  ('Tweak.xm','PSUpdate(owner,animate);','PSUpdate(owner,YES);','conditional settle'),
  ('Tweak.xm','if (decoration->psIntent.trackingDepth) return;','','ordering: if (decoration->psIntent.trackingDepth)'),
  ('Tweak.xm','if (wasHidden && !root.hidden && renderActive) [decoration.renderer updateLoops];','','ordering: if (wasHidden'),
@@ -30,7 +33,7 @@ cases=[
  ('PSTheme.h','@"purple", @"blue",','@"blue", @"purple",','legacy order'),
  ('PSReferenceThemes.h','ids=@[@"ref_pixel",','ids=@[@"ref_ring",','new theme order'),
  ('PSReferenceData.h','// pixel 0 track','// cat 0 track','scene order'),
- ('control','Version: 0.2.7','Version: 0.2.7\nVersion: 0.2.6','version field'),
+ ('control','Version: 0.2.8','Version: 0.2.8\nVersion: 0.2.6','version field'),
  ('PSReferenceRenderer.inc','// Reference artwork','// Other artwork','source hash'),
 ]
 with tempfile.TemporaryDirectory() as td:

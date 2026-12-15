@@ -31,8 +31,8 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.7'
-assert info['CFBundleVersion'] == '10'
+assert info['CFBundleShortVersionString'] == '0.2.8'
+assert info['CFBundleVersion'] == '11'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
 verify_entry(entry, scheme)
@@ -79,7 +79,7 @@ for icon in ['icon.png','icon@2x.png','icon@3x.png']:
     assert 'generated/'+icon in resources, ('Settings icon resource',icon)
 runtime = (root / 'Tweak.xm').read_text()
 assert 'PSBool(PSPrefs,@"enabled",NO)' in runtime
-assert '@interface PSDecoration : NSObject' in runtime
+assert '@interface PengSwitchCoreDecoration : NSObject' in runtime
 assert 'forControlEvents:UIControlEventValueChanged' in runtime
 assert 'nativeValueChanged:' in runtime and 'scheduleRefresh' in runtime
 assert 'PSUpdate(owner,YES)' not in runtime and 'if (owner) PSUpdate(owner,animate);' in runtime, 'conditional settle'
@@ -100,11 +100,11 @@ assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.7' in control and ('Architecture: ' + contract['architecture']) in control
+assert 'Version: 0.2.8' in control and ('Architecture: ' + contract['architecture']) in control
 assert len([x for x in control if x.startswith('Architecture:')]) == 1, 'One native scheme-specific package architecture'
 assert 'Author: 鹏gg' in control
 assert any(x == 'Description: ' + DESCRIPTION for x in control), 'Exact Chinese candidate40 package description'
-filt = plist('PengSwitch.plist')
+filt = plist('PengSwitchCore.plist')
 assert filt['Filter']['Bundles'] == ['com.apple.UIKit']
 for name in ['Makefile', 'prefs/Makefile']:
     makefile = (root / name).read_text()
@@ -115,7 +115,7 @@ for name in ['Makefile', 'prefs/Makefile']:
         assert marker in makefile, (name, marker)
     assert not re.search(r'^\s*THEOS_PACKAGE_SCHEME\s*:?=\s*\S', makefile, re.M), (name, 'Do not override inherited scheme')
     if name == 'Makefile':
-        frameworks = {'PengSwitch_FRAMEWORKS': 'UIKit Foundation QuartzCore ImageIO'}
+        frameworks = {'PengSwitchCore_FRAMEWORKS': 'UIKit Foundation QuartzCore ImageIO'}
     else:
         frameworks = {'PengSwitchPrefs_FRAMEWORKS': 'UIKit Foundation Photos PhotosUI UniformTypeIdentifiers ImageIO QuartzCore',
                       'PengSwitchPrefs_PRIVATE_FRAMEWORKS': 'Preferences'}
@@ -152,10 +152,10 @@ for variant, filename in [('rootless', 'libsandy.tbd'), ('roothide', 'libsandy-r
 icons = [x for x in control if x.startswith('Icon:')]
 assert icons == ([] if scheme == 'roothide' else ['Icon: ' + SOURCE_ICON]), 'Source Icon: rootless file fallback, RootHide absent'
 
-# 0.2.7-only contracts. This is a candidate preflight, not a FINAL026 call.
+# 0.2.8-only contracts. This is a candidate preflight, not a FINAL026 call.
 read=lambda name:(root/name).read_text(encoding='utf-8')
 sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
-assert [x for x in control if x.startswith('Version:')]==['Version: 0.2.7'], 'version field'
+assert [x for x in control if x.startswith('Version:')]==['Version: 0.2.8'], 'version field'
 assert [x for x in control if x.startswith('Description:')]==['Description: '+DESCRIPTION]
 assert control.count('Package: com.penggg.dynamicswitch')==1
 assert 'Package: com.penggg.dynamicswitch'==control[0]
@@ -238,9 +238,18 @@ assert 'fmax(onScale,offScale)' in read('prefs/PSPreviewFit.h')
 changed={'PSTheme.h','PSRenderer.h','Tweak.xm','prefs/PSPrefs.m'}
 for n,h in final026.binding()['protected_sha256'].items():
     if scheme=='roothide' and n.startswith('layout/'): continue
-    assert (sha(root/n)!=h)==(n in changed),('unexpected delta vs 026',n)
+    assert (sha(root/('PengSwitchCore.plist' if n=='PengSwitch.plist' else n))!=h)==(n in changed),('unexpected delta vs 026',n)
+assert 'TWEAK_NAME = PengSwitchCore\n' in read('Makefile') and not (root/'PengSwitch.plist').exists()
+assert 'PengSwitchCoreRenderer' in renderer and 'PengSwitchCoreDecoration' in runtime
+assert 'PSApplySnapshot(snapshot);' in runtime and 'PSRefreshAll(themeChanged);' in runtime
+assert 'for (NSString *scene in PSReferenceThemeNames())' in theme, 'direct theme lookup'
+assert 'r.imageKeys.firstObject' in runtime and 'r.root.superlayer!=control.layer' in runtime
+assert 'PengSwitchCoreCommit' in prefs and 'PengSwitchCoreCommit' in runtime
+assert 'PSNotifyCommit(); // reselect' in prefs, 'refresh on reselect'
+assert 'CFBundleVersion' in prefs and 'Build %@' in prefs and '0.2.8 (11)' in runtime
+assert 'appliedToSwitch:self.toggles[@"enabled"]' in prefs, 'use real switch'
 # This is a local snapshot lock, NOT an independent release approval.
-LOCK_SHA256='d1a3b32664006ce8d72f3d421f287556f8e9687a8dc72a0801395d698bc01cc1'
+LOCK_SHA256='6ed9e5ea127753484d73c64ccb6d3963520aa2f841de29b1c6993f1b9eeb7c12'
 lockfile=here/'source-lock027.json'
 assert sha(lockfile)==LOCK_SHA256,'unexpected source lock'
 lock=json.loads(lockfile.read_bytes())
@@ -248,4 +257,4 @@ expected={**lock['common'],**lock[scheme]}
 actual={f.relative_to(root).as_posix():sha(f) for f in root.rglob('*') if f.is_file() and not (f.parent.name=='__pycache__' and f.suffix=='.pyc')}
 assert set(actual)==set(expected),('file inventory',sorted(set(actual)^set(expected)))
 assert actual==expected,('source hash',sorted(k for k in actual if actual[k]!=expected[k]))
-print(f'PASS: 0.2.7 build 10 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')
+print(f'PASS: 0.2.8 build 11 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')

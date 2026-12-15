@@ -98,7 +98,15 @@ static inline CGFloat PSThumbScaleForState(NSDictionary *prefs, BOOL on) {
 }
 static inline NSString *PSSelectedTheme(NSDictionary *d) {
     id t = d[@"theme"];
-    return [t isKindOfClass:NSString.class] && [PSThemeNames() containsObject:t] ? t : @"purple";
+    if (![t isKindOfClass:NSString.class]) return @"purple";
+    // Resolve persisted 24-40 IDs against the scene registry directly, before
+    // any legacy catalogue lookup. Plist strings need not be literal objects.
+    if ([t hasPrefix:@"ref_"]) {
+        for (NSString *scene in PSReferenceThemeNames())
+            if ([scene isEqualToString:t]) return scene;
+        return @"purple";
+    }
+    return [PSThemeNames() containsObject:t] ? t : @"purple";
 }
 static inline UIColor *PSColor(CGFloat r, CGFloat g, CGFloat b) {
     return [UIColor colorWithRed:r green:g blue:b alpha:1];

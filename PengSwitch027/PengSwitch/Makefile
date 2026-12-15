@@ -10,11 +10,11 @@ endif
 export THEOS_PACKAGE_SCHEME
 INSTALL_TARGET_PROCESSES = SpringBoard Preferences
 include $(THEOS)/makefiles/common.mk
-TWEAK_NAME = PengSwitch
-PengSwitch_FILES = Tweak.xm
-PengSwitch_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
-PengSwitch_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO
-PengSwitch_LIBRARIES = sandy
+TWEAK_NAME = PengSwitchCore
+PengSwitchCore_FILES = Tweak.xm
+PengSwitchCore_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
+PengSwitchCore_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO
+PengSwitchCore_LIBRARIES = sandy
 include $(THEOS_MAKE_PATH)/tweak.mk
 SUBPROJECTS += prefs
 include $(THEOS_MAKE_PATH)/aggregate.mk

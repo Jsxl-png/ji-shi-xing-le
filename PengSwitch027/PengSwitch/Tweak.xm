@@ -11,36 +11,36 @@ static NSHashTable<UISwitch *> *PSControls;
 // Configuration state is main-queue-owned; file I/O and libSandy XPC are not.
 static dispatch_queue_t PSLoadQueue;
 static BOOL PSLoadInFlight=NO, PSLoadAgain=NO, PSLoadAttempted=NO;
-static char PSDecorationKey, PSGuardKey, PSNativeMutationKey;
-@class PSDecoration;
+static char PengSwitchCoreDecorationKey, PSGuardKey, PSNativeMutationKey;
+@class PengSwitchCoreDecoration;
 static void PSUpdate(UISwitch *control, BOOL animated);
 static void PSRequestPreferences(BOOL force);
-static PSDecoration *PSDecorationFor(UISwitch *control);
+static PengSwitchCoreDecoration *PengSwitchCoreDecorationFor(UISwitch *control);
 
-@interface PSDecoration : NSObject {
+@interface PengSwitchCoreDecoration : NSObject {
 @public
     PSTransitionIntent psIntent;
     BOOL hasRenderedOn;
     BOOL lastRenderedOn;
 }
 @property(nonatomic,weak) UISwitch *owner;
-@property(nonatomic,strong) PSRuntimeRenderer *renderer;
+@property(nonatomic,strong) PengSwitchCoreRenderer *renderer;
 @property(nonatomic) BOOL queued;
 - (void)nativeValueChanged:(UISwitch *)sender;
 - (void)scheduleRefresh;
 @end
 
-@implementation PSDecoration
+@implementation PengSwitchCoreDecoration
 - (instancetype)init {
-    if ((self=[super init])) { _renderer=[PSRuntimeRenderer new]; PSIntentInit(&psIntent); }
+    if ((self=[super init])) { _renderer=[PengSwitchCoreRenderer new]; PSIntentInit(&psIntent); }
     return self;
 }
 - (void)scheduleRefresh {
     if (self.queued) return;
     self.queued=YES;
-    __weak PSDecoration *weakSelf=self;
+    __weak PengSwitchCoreDecoration *weakSelf=self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        PSDecoration *decoration=weakSelf;
+        PengSwitchCoreDecoration *decoration=weakSelf;
         if (!decoration) return;
         decoration.queued=NO;
         // A newer drag owns its own end/cancel. Never consume its intent from
@@ -74,7 +74,7 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
     if (!NSThread.isMainThread || PSIsPreview(control)) return;
     if ([objc_getAssociatedObject(control,&PSNativeMutationKey) unsignedIntegerValue]) return;
     if ([objc_getAssociatedObject(control,&PSGuardKey) boolValue]) return;
-    PSDecoration *decoration=objc_getAssociatedObject(control,&PSDecorationKey);
+    PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(control,&PengSwitchCoreDecorationKey);
     if (!control.window) {
         if (decoration) PSIntentCancelTracking(&decoration->psIntent);
         [decoration.renderer stop]; decoration.renderer.root.hidden=YES;
@@ -93,8 +93,8 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
         // Observe events even after a failed initial load, without adding a
         // decoration layer until enabled. This is also the retry trigger.
         if (!decoration) {
-            decoration=[PSDecoration new]; decoration.owner=control;
-            objc_setAssociatedObject(control,&PSDecorationKey,decoration,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            decoration=[PengSwitchCoreDecoration new]; decoration.owner=control;
+            objc_setAssociatedObject(control,&PengSwitchCoreDecorationKey,decoration,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             // UIControl does not retain targets; the association owns this target.
             // Re-enabling/re-layout never adds a second target/action registration.
             [control addTarget:decoration action:@selector(nativeValueChanged:) forControlEvents:UIControlEventValueChanged];
@@ -111,6 +111,8 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
         // can expose stale/empty contents on the native switch.
         if (attaching) {
             root.hidden=YES;
+            // A co-resident legacy decoration used z=1000. Never edit its layers.
+            root.zPosition=1001;
             [control.layer addSublayer:root];
         }
         BOOL tracking=control.isTracking;
@@ -148,12 +150,32 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
 
 static void PSRefreshAll(BOOL clearIntent) {
     for (UISwitch *control in PSControls.allObjects) {
-        PSDecoration *decoration=PSDecorationFor(control);
+        PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(control);
         if (decoration && PSInactive) PSIntentCancelTracking(&decoration->psIntent);
         else if (clearIntent && decoration) PSIntentClear(&decoration->psIntent);
         PSUpdate(control,NO);
     }
 }
+// Publish only the final read. A theme change is not a switch gesture: discard
+// old theme layers/animations before the first frame of the newly selected ID.
+static void PSApplySnapshot(NSDictionary *snapshot) {
+    BOOL themeChanged=![PSSelectedTheme(PSPrefs) isEqualToString:PSSelectedTheme(snapshot)];
+    PSPrefs=snapshot;
+    PSClearImageCache();
+    for (UISwitch *control in PSControls.allObjects) {
+        PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(control);
+        if (!decoration) continue;
+        if (themeChanged && decoration.renderer.root.superlayer) {
+            [decoration.renderer stop];
+            [decoration.renderer.root removeFromSuperlayer];
+            decoration.renderer=[PengSwitchCoreRenderer new];
+            decoration->hasRenderedOn=NO;
+        } else [decoration.renderer invalidateImages];
+    }
+    PSRefreshAll(themeChanged);
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"PengSwitchCoreDidApply" object:nil];
+}
+
 static void PSRequestPreferences(BOOL force) {
     // Only callers on the main queue inspect lifecycle/load flags or PSPrefs.
     if (!NSThread.isMainThread) {
@@ -184,15 +206,7 @@ static void PSRequestPreferences(BOOL force) {
                     PSRequestPreferences(YES); // Do not publish a superseded read.
                     return;
                 }
-                PSPrefs=snapshot;
-                PSClearImageCache();
-                for (UISwitch *control in PSControls.allObjects) {
-                    PSDecoration *decoration=objc_getAssociatedObject(control,&PSDecorationKey);
-                    [decoration.renderer invalidateImages];
-                }
-                // Preference refresh preserves an in-flight toggle while
-                // applying its new configuration at the last rendered state.
-                PSRefreshAll(NO);
+                PSApplySnapshot(snapshot);
             });
         }
     });
@@ -200,6 +214,26 @@ static void PSRequestPreferences(BOOL force) {
 static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef name,const void *object,CFDictionaryRef info) {
     dispatch_async(dispatch_get_main_queue(), ^{ PSRequestPreferences(YES); });
 }
+
+// In-process status only: inspect the actual control and its attached images,
+// never the catalogue, live preview or the preferences file.
+@interface PengSwitchCoreStatus : NSObject
++ (NSString *)runtimeBuild;
++ (NSDictionary *)appliedToSwitch:(UISwitch *)control;
+@end
+@implementation PengSwitchCoreStatus
++ (NSString *)runtimeBuild { return @"0.2.8 (11)"; }
++ (NSDictionary *)appliedToSwitch:(UISwitch *)control {
+    if (!NSThread.isMainThread || !control || !control.window || PSIsPreview(control)) return nil;
+    PengSwitchCoreRenderer *r=PengSwitchCoreDecorationFor(control).renderer;
+    NSUInteger i=r.lastOn ? 1u : 0u;
+    NSString *key=r.imageKeys.firstObject;
+    if (!key || r.root.superlayer!=control.layer || r.root.hidden ||
+        !r.tracks[i].contents || !r.thumbs[i].contents) return nil;
+    BOOL custom=[r.trackCustomOrigins[i] boolValue] || [r.simpleThumbCustomOrigins[i] boolValue];
+    return @{@"theme":key, @"custom":@(custom)};
+}
+@end
 
 // Public setters own explicit programmatic intent; the tracked-touch wrappers
 // suppress UIKit's internal setter/layout recursion until the final touch state.
@@ -211,11 +245,11 @@ static NSUInteger PSBeginNativeMutation(UISwitch *control) {
 static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
     objc_setAssociatedObject(control,&PSNativeMutationKey,depth ? @(depth) : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-static PSDecoration *PSDecorationFor(UISwitch *control) {
-    return objc_getAssociatedObject(control,&PSDecorationKey);
+static PengSwitchCoreDecoration *PengSwitchCoreDecorationFor(UISwitch *control) {
+    return objc_getAssociatedObject(control,&PengSwitchCoreDecorationKey);
 }
 static void PSObserveTrackedValue(UISwitch *control, BOOL before) {
-    PSDecoration *decoration=PSDecorationFor(control);
+    PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(control);
     if (decoration) PSIntentRecordObservedChange(&decoration->psIntent,before,control.isOn);
 }
 
@@ -227,7 +261,7 @@ static void PSObserveTrackedValue(UISwitch *control, BOOL before) {
     NSUInteger depth=PSBeginNativeMutation(self);
     @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
     if (!depth) {
-        PSDecoration *decoration=PSDecorationFor(self);
+        PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(self);
         if (decoration) PSIntentProgrammaticSetter(&decoration->psIntent);
         PSUpdate(self,animated);
     }
@@ -236,13 +270,13 @@ static void PSObserveTrackedValue(UISwitch *control, BOOL before) {
     NSUInteger depth=PSBeginNativeMutation(self);
     @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
     if (!depth) {
-        PSDecoration *decoration=PSDecorationFor(self);
+        PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(self);
         if (decoration) PSIntentProgrammaticSetter(&decoration->psIntent);
         PSUpdate(self,NO);
     }
 }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    PSDecoration *decoration=PSDecorationFor(self);
+    PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(self);
     if (decoration) PSIntentBeginTracking(&decoration->psIntent);
     BOOL before=self.isOn, result=NO; NSUInteger depth=PSBeginNativeMutation(self);
     @try { result=%orig; } @finally { PSEndNativeMutation(self,depth); }
@@ -258,14 +292,14 @@ static void PSObserveTrackedValue(UISwitch *control, BOOL before) {
     @try { result=%orig; } @finally { PSEndNativeMutation(self,depth); }
     PSObserveTrackedValue(self,before);
     // A NO return terminates tracking. An end/cancel callback need not follow.
-    PSDecoration *decoration=PSDecorationFor(self);
+    PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(self);
     if (!result && decoration) PSIntentCancelTracking(&decoration->psIntent);
     PSUpdate(self,NO);
     if (!result && decoration) [decoration scheduleRefresh];
     return result;
 }
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    PSDecoration *decoration=PSDecorationFor(self); BOOL before=self.isOn;
+    PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(self); BOOL before=self.isOn;
     NSUInteger depth=PSBeginNativeMutation(self);
     @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
     PSObserveTrackedValue(self,before);
@@ -276,14 +310,14 @@ static void PSObserveTrackedValue(UISwitch *control, BOOL before) {
     if (decoration) [decoration scheduleRefresh];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
-    PSDecoration *decoration=PSDecorationFor(self); NSUInteger depth=PSBeginNativeMutation(self);
+    PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(self); NSUInteger depth=PSBeginNativeMutation(self);
     @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
     if (decoration) PSIntentCancelTracking(&decoration->psIntent);
     PSUpdate(self,NO);
     if (decoration) [decoration scheduleRefresh];
 }
 - (void)setEnabled:(BOOL)enabled {
-    PSDecoration *decoration=PSDecorationFor(self);
+    PengSwitchCoreDecoration *decoration=PengSwitchCoreDecorationFor(self);
     if (decoration && !enabled) PSIntentCancelTracking(&decoration->psIntent);
     else if (decoration) PSIntentClear(&decoration->psIntent);
     %orig; PSUpdate(self,NO);
@@ -310,6 +344,11 @@ static void PSObserveTrackedValue(UISwitch *control, BOOL before) {
                 PSRefreshAll(YES);
             }];
         }
+        // Settings can commit while the Darwin notification is coalesced.
+        // Reuse the global file reader; never adopt a preview dictionary.
+        [nc addObserverForName:@"PengSwitchCoreCommit" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            PSRequestPreferences(YES);
+        }];
         // The queued callback, not ctor, checks UIKit activation and starts I/O.
         dispatch_async(dispatch_get_main_queue(), ^{ PSRequestPreferences(NO); });
     }

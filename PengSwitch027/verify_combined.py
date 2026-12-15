@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Candidate-aware cross-component contracts for a 0.2.7 staging tree."""
+"""Candidate-aware cross-component contracts for a 0.2.8 staging tree."""
 from pathlib import Path
 import sys
 root=Path(sys.argv[1]).resolve()

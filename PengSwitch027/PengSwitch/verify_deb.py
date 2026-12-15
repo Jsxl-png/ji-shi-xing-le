@@ -178,7 +178,7 @@ def fatcheck(data, name, scheme='rootless'):
         # ObjC class-name string. This is byte presence, not nlist import validation.
         markers = COMMON + (PREF_SELECTORS + PREF_DECORATION_MARKERS + ['PSPrefsController', 'PSPreviewSwitch', 'PSPreviewRenderer', '_OBJC_CLASS_$_PSViewController',
                     'beginTrackingWithTouch:withEvent:', 'endTrackingWithTouch:withEvent:', 'cancelTrackingWithEvent:']
-                    if name == 'PengSwitchPrefs' else ['PSRuntimeRenderer', 'nativeValueChanged:', 'scheduleRefresh'])
+                    if name == 'PengSwitchPrefs' else [('PengSwitchCoreRenderer' if name == 'PengSwitchCore.dylib' else 'PSRuntimeRenderer'), 'nativeValueChanged:', 'scheduleRefresh'])
         for marker in markers:
             assert b'\0' + marker.encode() + b'\0' in b'\0' + thin, (name, i, 'Missing exact per-slice feature/class/selector (not a suffix of another marker)', marker)
         assert b'PSCardController\0' not in thin, 'Obsolete secondary controller'

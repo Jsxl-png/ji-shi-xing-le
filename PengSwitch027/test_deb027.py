@@ -71,8 +71,8 @@ def test_host():
             parsed = v.control_check(control, src, scheme)
             assert ('Icon' in parsed) == (scheme == 'rootless')
             reject('wrong architecture', v.control_check, control, src, other)
-            reject('version 0.2.7', v.control_check, control.replace(b'0.2.7',b'0.2.6'), src, scheme)
-            reject('duplicate control field', v.control_check, control + b'version: 0.2.7\n', src, scheme)
+            reject('version 0.2.8', v.control_check, control.replace(b'0.2.8',b'0.2.6'), src, scheme)
+            reject('duplicate control field', v.control_check, control + b'version: 0.2.8\n', src, scheme)
             reject('control differs', v.control_check, control.replace(b'mobilesubstrate, ',b''), src, scheme)
             reject('control differs', v.control_check, control.replace('40款'.encode(),'23款'.encode()), src, scheme)
             payload = {k:plistlib.dumps(plistlib.loads((src/n).read_bytes()),fmt=plistlib.FMT_BINARY) for k,n in v.PLISTS.items()}
@@ -91,9 +91,15 @@ def test_release17(folder):
         path = folder/f'com.penggg.dynamicswitch_0.2.6_{arch}.deb'
         data = path.read_bytes()
         assert v.sha(data) == HASH17[scheme], 'not the real build #17'
-        control, payload = v.unpack(data, scheme)
+        # Build 17 used the previous dylib basename. Only this hash-pinned
+        # historical test can unpack that layout, never the admission gate.
+        from unittest.mock import patch
+        prefix, files = v.expected_files(scheme)
+        old = {key.replace('DynamicLibraries/PengSwitchCore.', 'DynamicLibraries/PengSwitch.'): value for key,value in files.items()}
+        with patch.object(v, 'expected_files', return_value=(prefix,old)):
+            control, payload = v.unpack(data, scheme)
         assert len(payload) == 9 and v.fields(control)['Version'] == '0.2.6'
-        reject('version 0.2.7', v.validate, path, scheme)
+        reject('unexpected/duplicate path', v.validate, path, scheme)
         reject('Info version/build', v.info_check, payload, v.SRC)
         reject('unexpected/duplicate path', v.unpack, data, other)
         reject('ar trailer', v.unpack, data+b'x', scheme)
@@ -103,6 +109,7 @@ def test_release17(folder):
         for name,size in v.ICONS.items():
             v.legacy.verify_png(payload[v.BUNDLE+name],size)
         for name in v.BINS:
+            name=name.replace('DynamicLibraries/PengSwitchCore.', 'DynamicLibraries/PengSwitch.')
             fat = payload[name]
             meta = v.legacy.fatcheck(fat, Path(name).name, scheme)
             assert meta['architectures'] == ['arm64','arm64e']

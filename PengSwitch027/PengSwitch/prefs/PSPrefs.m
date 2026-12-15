@@ -111,12 +111,16 @@ static NSMutableDictionary *PSReadPrefs(void) {
     if ([saved isKindOfClass:NSDictionary.class]) [result addEntriesFromDictionary:saved];
     return result;
 }
+static void PSNotifyCommit(void) {
+    [NSNotificationCenter.defaultCenter postNotificationName:@"PengSwitchCoreCommit" object:nil];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), PSPreferencesNotification, NULL, NULL, true);
+}
 static BOOL PSWritePrefs(NSDictionary *prefs) {
     struct stat st;
     if (lstat(PSPrefsPath.fileSystemRepresentation, &st) == 0 && (!S_ISREG(st.st_mode) || S_ISLNK(st.st_mode))) return NO;
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:prefs format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
     if (!data || ![data writeToFile:PSPrefsPath options:NSDataWritingAtomic error:NULL]) return NO;
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.penggg.dynamicswitch/changed"), NULL, NULL, true);
+    PSNotifyCommit();
     return YES;
 }
 static int PSOpenAssets(void) {
@@ -415,7 +419,12 @@ static UIImage *PSThumbnail(NSString *path) {
 
 // PreferenceLoader opens this proper PSViewController directly; all controls live
 // on its first page, without replacing any PSListController table view.
+@protocol PSCoreReport <NSObject>
++ (NSString *)runtimeBuild;
++ (NSDictionary *)appliedToSwitch:(UISwitch *)control;
+@end
 @interface PSPrefsController : PSViewController <PHPickerViewControllerDelegate>
+@property(nonatomic,strong) UILabel *runtimeStatus;
 @property(nonatomic,strong) NSMutableDictionary *prefs;
 @property(nonatomic,strong) UIStackView *stack;
 @property(nonatomic,strong) UILabel *speedLabel;
@@ -455,6 +464,21 @@ static UIImage *PSThumbnail(NSString *path) {
 @end
 
 @implementation PSPrefsController
+- (void)updateCoreStatus:(NSNotification *)note {
+    Class<PSCoreReport> core = (Class<PSCoreReport>)NSClassFromString(@"PengSwitchCoreStatus");
+    if (![core respondsToSelector:@selector(runtimeBuild)] || ![core respondsToSelector:@selector(appliedToSwitch:)]) {
+        self.runtimeStatus.text = NSClassFromString(@"PSRuntimeRenderer") ? @"设置进程仍在使用旧组件" : @"设置进程未加载开关组件";
+        return;
+    }
+    NSDictionary *report = [core appliedToSwitch:self.toggles[@"enabled"]];
+    NSString *current = report[@"theme"];
+    NSString *status = !PSBool(self.prefs,@"enabled",NO) ? @"未启用" : @"等待应用";
+    if (current) {
+        NSString *label = PSThemeDisplayName(current);
+        status = [report[@"custom"] boolValue] ? [label stringByAppendingString:@" · 含自定义素材"] : label;
+    }
+    self.runtimeStatus.text = [NSString stringWithFormat:@"设置进程组件 %@ · 总开关：%@", [core runtimeBuild], status];
+}
 // PSViewController supports both init and the legacy initForContentSize: loader path.
 // No UI work belongs in either initializer; install our own UIView in loadView.
 - (void)loadView {
@@ -584,7 +608,8 @@ static UIImage *PSThumbnail(NSString *path) {
     NSBundle *preferencesBundle = [NSBundle bundleForClass:self.class];
     id versionValue = [preferencesBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     NSString *version = [versionValue isKindOfClass:NSString.class] && [versionValue length] ? versionValue : @"—";
-    UILabel *footerVersion = [self label:[NSString stringWithFormat:@"鹏的动态开关 · 鹏gg\n%@", version] size:12 color:UIColor.lightGrayColor];
+    NSString *build = [preferencesBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    UILabel *footerVersion = [self label:[NSString stringWithFormat:@"鹏的动态开关 · 鹏gg\n%@ · Build %@", version, build ?: @"—"] size:12 color:UIColor.lightGrayColor];
     footerVersion.numberOfLines = 2; footerVersion.accessibilityIdentifier = @"PengSwitchFooterIdentity";
     UILabel *footerMotto = [self label:@"让每一次切换，都有自己的光。" size:12 color:UIColor.lightGrayColor];
     UILabel *footerMark = [self label:@"◒" size:22 color:PSPurple()]; footerMark.isAccessibilityElement = NO;
@@ -593,6 +618,12 @@ static UIImage *PSThumbnail(NSString *path) {
         label.font = [UIFont preferredFontForTextStyle:label == footerMark ? UIFontTextStyleTitle2 : UIFontTextStyleCaption1];
         [footer addArrangedSubview:label];
     }
+    self.runtimeStatus = [self label:@"" size:12 color:UIColor.secondaryLabelColor];
+    self.runtimeStatus.numberOfLines = 0;
+    self.runtimeStatus.textAlignment = NSTextAlignmentCenter;
+    self.runtimeStatus.accessibilityIdentifier = @"PengSwitchRuntimeStatus";
+    [footer addArrangedSubview:self.runtimeStatus];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateCoreStatus:) name:@"PengSwitchCoreDidApply" object:nil];
     [self.stack addArrangedSubview:footer];
     [self refresh];
 }
@@ -659,7 +690,8 @@ static UIImage *PSThumbnail(NSString *path) {
 }
 - (void)applyThemeSelection:(NSString *)theme {
     if (![PSThemeNames() containsObject:theme]) return;
-    [self saveValue:theme key:@"theme"]; [self refresh];
+    if (![self saveValue:theme key:@"theme"]) return;
+    [self refresh];
     // Refresh rebuilds selected action states, retaining native preview.on and master.
 }
 - (void)addThumbScaleSliderForState:(BOOL)on to:(UIStackView *)parent {
@@ -703,7 +735,7 @@ static UIImage *PSThumbnail(NSString *path) {
     }
 }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.navigationController.navigationBar.tintColor = PSPurple(); if (self.stack) { self.prefs = PSReadPrefs(); [self refresh]; } }
-- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; self.previewSwitch.previewVisible = YES; }
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; self.previewSwitch.previewVisible = YES; [self updateCoreStatus:nil]; }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self updatePreviewLayout];
@@ -764,6 +796,7 @@ static UIImage *PSThumbnail(NSString *path) {
     // Never assign previewSwitch.on here: theme/import refreshes retain its state.
 }
 - (void)refresh {
+    [self updateCoreStatus:nil];
     for (NSString *key in self.toggles) { id value = self.prefs[key]; self.toggles[key].on = [value isKindOfClass:NSNumber.class] ? [value boolValue] : [PSDefaults()[key] boolValue]; }
     NSArray<NSString *> *themes = PSThemeNames();
     NSString *theme = PSSelectedTheme(self.prefs); NSUInteger index = [themes indexOfObject:theme];
@@ -794,7 +827,11 @@ static UIImage *PSThumbnail(NSString *path) {
 // Always merge against disk at commit time; unrelated keys and another panel's changes survive.
 - (BOOL)saveValue:(id)value key:(NSString *)key {
     NSMutableDictionary *next = PSReadPrefs(); id previous = next[key];
-    if ((value && [previous isEqual:value]) || (!value && !previous)) { self.prefs = next; return YES; }
+    if ((value && [previous isEqual:value]) || (!value && !previous)) {
+        self.prefs = next;
+        if ([key isEqualToString:@"theme"]) PSNotifyCommit(); // reselect = refresh all processes
+        return YES;
+    }
     if (value) next[key] = value; else [next removeObjectForKey:key];
     if (!PSWritePrefs(next)) { [self message:@"偏好保存失败，未应用更改。请检查 /var/mobile/Library/Preferences 的写入权限。"]; self.prefs = PSReadPrefs(); [self refresh]; return NO; }
     self.prefs = next; return YES;

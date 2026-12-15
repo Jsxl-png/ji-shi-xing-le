@@ -1,6 +1,6 @@
-# 鹏的动态开关 0.2.7 · Build 10｜本地构建候选
+# 鹏的动态开关 0.2.8 · Build 11｜本地构建候选
 
-这是源码和构建工具，不是可安装包。插件代码与 `candidate027` 相同。内层 `PengSwitch/` 是 84 个锁定文件，保留旧回归基准；**只使用本目录的 027 入口**。不要把此目录直接覆盖到旧版 `PengSwitch/`。归档相对路径与预期仓库位置一致，含 `.github/workflows/peng-switch027-check.yml` 和内层 `.gitignore`，请保持 LF 和隐藏文件。
+这是源码和构建工具，不是可安装包。沿用 027 工具目录。0.2.8 独立加载 PengSwitchCore，全局组件从同一场景表读取第 24–40 款，重新选中时重发通知；页脚回读当前设置进程真实总开关，不代表其他进程。内层 `PengSwitch/` 是 84 个锁定文件，保留旧回归基准；**只使用本目录的 027 入口**。不要把此目录直接覆盖到旧版 `PengSwitch/`。归档相对路径与预期仓库位置一致，含 `.github/workflows/peng-switch027-check.yml` 和内层 `.gitignore`，请保持 LF 和隐藏文件。
 
 ## 验证
 
@@ -15,7 +15,7 @@ bash -n build_native027.sh
 
 前者执行源码、布局、状态机、旋转、负测和变体检查。后者执行独立的归档与资源单元测试，不生成 DEB。可选参数 `--release17 目录` 要求本机持有原始 #17 两个 DEB，使用固定哈希，不联网；`--objects 目录` 使用候选编译的四个 `.o` 与 `objects.json` 验证特征。旧包和目标文件不随源码分发。没有使用旧版完整 1126 回归作为新版合格证明。
 
-## 原生构建（尚未实跑）
+## 原生构建
 
 独立工作流只允许 `workflow_dispatch`，不会因 push 自动运行。GitHub 要求工作流文件在默认分支存在才能手动触发；此归档不是上传或合并授权。仅凭本地 YAML 检查不能保证远端 runner、依赖、链接及打包成功。若未来只允许在新分支运行，需要另行规划触发方式，不能直接调用旧版发布工作流。
 
@@ -33,8 +33,8 @@ bash build_native027.sh roothide "$PWD/out/roothide"
 对每个方案在产物目录执行 `shasum -a 256 -c SHA256SUMS`，再用相同源码的 `verify_deb027.py` 独立复验，例如：
 
 ```sh
-python3 -B verify_deb027.py --scheme rootless out/rootless/com.penggg.dynamicswitch_0.2.7_iphoneos-arm64.deb --store-icon out/rootless/PengSwitch-icon.png
-python3 -B verify_deb027.py --scheme roothide out/roothide/com.penggg.dynamicswitch_0.2.7_iphoneos-arm64e.deb --store-icon out/roothide/PengSwitch-icon.png
+python3 -B verify_deb027.py --scheme rootless out/rootless/com.penggg.dynamicswitch_0.2.8_iphoneos-arm64.deb --store-icon out/rootless/PengSwitch-icon.png
+python3 -B verify_deb027.py --scheme roothide out/roothide/com.penggg.dynamicswitch_0.2.8_iphoneos-arm64e.deb --store-icon out/roothide/PengSwitch-icon.png
 ```
 
 按锁定版本的项目格式验收，不是通用 DEB 解析器。校验代码页哈希不等同于验证签名者身份；静态字符串、选择器及资源不能证明运行行为，也不能证明编译源与二进制完全对应。图标要求生成字节一致，跨平台压缩库差异可能需人工复核。真实安装、注入和真机效果仍未验证。发布流程与商店图标政策不在此草案范围内。

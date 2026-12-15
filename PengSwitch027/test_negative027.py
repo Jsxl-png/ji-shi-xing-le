@@ -16,11 +16,11 @@ def run(root,expected='',option=''):
     print('REJECT:',expected)
 
 cases=[
- ('Tweak.xm','PSUpdate(owner,YES);','PSUpdate(owner,NO);','026 queued settle'),
- ('Tweak.xm','layoutSubviews { %orig; PSUpdate(self,YES);','layoutSubviews { %orig; PSUpdate(self,NO);','026 animated layout'),
- ('Tweak.xm','if (tracking && !keepCustom) {','if (tracking) {','ordering: if (tracking && !keepCustom)'),
- ('Tweak.xm','    [self scheduleRefresh];','    if (sender.isTracking) [self scheduleRefresh];','026 unconditional event'),
- ('Tweak.xm','animated:animated && !attaching','animated:NO','ordering: animated:animated && !attaching'),
+ ('Tweak.xm','owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]','owner.isTracking || NO','defer until touch ends'),
+ ('Tweak.xm','if (tracking) {','if (NO) {','do not consume provisional state'),
+ ('Tweak.xm','PSUserTrackingKey,@YES','PSOtherTrackingKey,@YES','mark touch before native mutation'),
+ ('Tweak.xm','if (!PSPrefs) PSRequestPreferences(YES);\n    [self scheduleRefresh];','if (!PSPrefs) PSRequestPreferences(YES);\n    [self nativeValueChanged:sender];','value changed refresh'),
+ ('Tweak.xm','NSEC_PER_MSEC*10','NSEC_PER_MSEC*0','defer until touch ends'),
  ('PSRenderer.h','ordinary.duration=.25;','ordinary.duration=0;','026 clock'),
  ('PSRenderer.h','if(reference17)move.duration=PSRefTime(referenceTheme,PSSpeed(prefs));','','reference position clock'),
  ('PSRenderer.h','fade.duration=reference17?PSRefTime(referenceTheme,PSSpeed(prefs)):.25;','fade.duration=.25;','reference fade clock'),

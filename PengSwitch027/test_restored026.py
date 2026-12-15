@@ -18,15 +18,7 @@ assert hashlib.sha256(renderer[renderer.index(start):].encode()).hexdigest()=='d
 print('PASS: 028 artwork, part motions, position, fades, reversal and completion unchanged for themes 24-40')
 # For original themes reference17 is false; specialize only those two branches.
 # The previous checks pin the exact bytes inclusive of both new branches.
-sections=[('Tweak.xm',
-  '@interface PSDecoration : NSObject',
-  'static void PSRequestPreferences(BOOL force) {',
-  'cd5e23f3d95a90b57f6c4d9ec512493fdaf221d4e77cfc809c865b811768c300'),
- ('Tweak.xm',
-  '// Native setters can synchronously',
-  '%ctor {',
-  'c83ec89332aa5506b4b1909b0dbf926ba874b04f5971b0a6be5270d092e84ae8'),
- ('PSRenderer.h',
+sections=[('PSRenderer.h',
   '    BOOL ringMorph=PSIsRingMorphTheme(PSSelectedTheme(self.preferences));',
   '- (void)discardHiddenState {',
   'fa0017edf04a9be676ffaa127e52bb2e2f661fe99702509acc9ca691b6f47353'),
@@ -46,4 +38,17 @@ for name, begin, end, digest in sections:
         block=block.replace('        if(reference17)move.duration=PSRefTime(referenceTheme,PSSpeed(prefs));\n','')
         block=block.replace('fade.duration=reference17?PSRefTime(referenceTheme,PSSpeed(prefs)):.25;', 'fade.duration=.25;')
     assert hashlib.sha256(block.encode()).hexdigest()==digest,(name,begin)
-print('PASS: 5 original 026 blocks: queue, tracking and hooks, idle rotation, motion eligibility and legacy position/fades')
+print('PASS: 3 original 026 renderer blocks: idle rotation, motion eligibility and legacy position/fades')
+# The revised event path intentionally differs: hold provisional UISwitch state
+# through UIKit tracking, then render exactly once from the committed state.
+source=(base/'Tweak.xm').read_text()
+update=source.split('static void PSUpdate(UISwitch *control, BOOL animated) {',1)[1].split('\nstatic void PSRefreshAll(',1)[0]
+assert 'if (tracking) {' in update and update.index('if (tracking) {') < update.index('applyPreferences:PSPrefs on:control.isOn'), 'freeze during tracking'
+schedule=source.split('- (void)scheduleRefresh {',1)[1].split('\n}',1)[0]
+assert 'owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]' in schedule and 'dispatch_after' in schedule, 'defer queued refresh'
+begin=source.split('- (BOOL)beginTrackingWithTouch:',1)[1].split('- (BOOL)continueTrackingWithTouch:',1)[0]
+assert begin.index('PSUserTrackingKey,@YES') < begin.index('%orig;'), 'mark prior to UISwitch mutation'
+for sig,nxt in [('- (void)endTrackingWithTouch:','- (void)cancelTrackingWithEvent:'),('- (void)cancelTrackingWithEvent:','- (void)setEnabled:')]:
+ part=source.split(sig,1)[1].split(nxt,1)[0]
+ assert part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('scheduleRefresh'), 'commit after tracking: '+sig
+print('PASS: post-tracking committed-state animation path')

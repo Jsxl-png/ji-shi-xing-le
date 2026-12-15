@@ -32,7 +32,7 @@ assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
 assert info['CFBundleShortVersionString'] == '0.2.9'
-assert info['CFBundleVersion'] == '12'
+assert info['CFBundleVersion'] == '13'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
 verify_entry(entry, scheme)
@@ -82,7 +82,17 @@ assert 'PSBool(PSPrefs,@"enabled",NO)' in runtime
 assert '@interface PengSwitchCoreDecoration : NSObject' in runtime
 assert 'forControlEvents:UIControlEventValueChanged' in runtime
 assert 'nativeValueChanged:' in runtime and 'scheduleRefresh' in runtime
-assert 'if (owner) PSUpdate(owner,YES);' in runtime, '026 queued settle'
+assert 'decoration.queued=NO;' in runtime and 'if (!owner) return;' in runtime, 'queued event refresh'
+assert 'owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]' in runtime and 'NSEC_PER_MSEC*10' in runtime, 'defer until touch ends'
+update=runtime.split('static void PSUpdate(UISwitch *control, BOOL animated) {',1)[1].split('\nstatic void PSRefreshAll(',1)[0]
+assert 'if (tracking) {' in update and update.index('if (tracking) {') < update.index('applyPreferences:PSPrefs on:control.isOn'), 'do not consume provisional state'
+begin=runtime.split('- (BOOL)beginTrackingWithTouch:',1)[1].split('- (BOOL)continueTrackingWithTouch:',1)[0]
+assert 'PSUserTrackingKey,@YES' in begin and begin.index('PSUserTrackingKey,@YES') < begin.index('%orig;'), 'mark touch before native mutation'
+for sig,nextsig in [('- (void)endTrackingWithTouch:','- (void)cancelTrackingWithEvent:'),('- (void)cancelTrackingWithEvent:','- (void)setEnabled:')]:
+    part=runtime.split(sig,1)[1].split(nextsig,1)[0]
+    assert '%orig;' in part and 'PSUserTrackingKey,nil' in part and 'scheduleRefresh' in part, 'finish touch before refresh'
+    assert part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('scheduleRefresh'), 'post-tracking order'
+
 assert 'decoration.owner' in runtime
 assert 'PSPreviewSwitch' in runtime and 'PSIsPreview' in runtime
 assert '%group PSAppSwitch' in runtime and '%init(PSAppSwitch)' in runtime
@@ -200,14 +210,13 @@ def ordered(body,*tokens):
 # Restrict each assertion to the implementation that actually owns it.
 def method(text,sig):return get(text,sig,'\n}')
 queue=method(runtime,'- (void)scheduleRefresh {')
-ordered(queue,'decoration.queued=NO;','UISwitch *owner=decoration.owner;', 'if (owner) PSUpdate(owner,YES);')
+ordered(queue,'decoration.queued=NO;','UISwitch *owner=decoration.owner;', 'if (!owner) return;', 'owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]', 'dispatch_after(', '[retry scheduleRefresh];', 'PSUpdate(owner,YES);')
 update=method(runtime,'static void PSUpdate(UISwitch *control, BOOL animated) {')
-ordered(update,'if (!control.window) {','[decoration.renderer stop]','BOOL tracking=control.isTracking;', 'root.hidden=(tracking && !keepCustom)', 'if (tracking && !keepCustom)', 'BOOL active=!root.hidden && appActive;', 'applyPreferences:PSPrefs on:control.isOn', 'animated:animated && !attaching', '[CATransaction commit]')
-assert 'PSIntent' not in runtime and 'PSTransitionIntent' not in runtime, 'no tracking tokens'
-assert 'layoutSubviews { %orig; PSUpdate(self,YES); }' in runtime, '026 animated layout'
-assert runtime.count('if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);')==4, '026 tracking'
+ordered(update,'if (!control.window) {','[decoration.renderer stop]','BOOL tracking=control.isTracking ||', 'root.hidden=(tracking && !keepCustom)', 'if (tracking) {','return;','BOOL active=!root.hidden && appActive;', 'applyPreferences:PSPrefs on:control.isOn', 'animated:animated && !attaching', '[CATransaction commit]')
+assert 'PSIntent' not in runtime and 'PSTransitionIntent' not in runtime, 'no speculative intent tokens'
+assert 'layoutSubviews { %orig; PSUpdate(self,YES); }' in runtime, 'layout refresh retained'
 event=method(runtime,'- (void)nativeValueChanged:(UISwitch *)sender {')
-assert '[self scheduleRefresh];' in event and 'isTracking' not in event, '026 unconditional event'
+assert '[self scheduleRefresh];' in event, 'value changed refresh'
 assert 'BOOL canAnimate=animated && onChanged && !reconfigured' in renderer, '026 animation gate'
 assert 'ordinary.duration=.25;' in renderer and 'bounce.duration=.30;' in renderer,'026 clock'
 assert 'if(reference17)move.duration=PSRefTime(referenceTheme,PSSpeed(prefs));' in renderer,'reference position clock'
@@ -253,10 +262,10 @@ assert 'for (NSString *scene in PSReferenceThemeNames())' in theme, 'direct them
 assert 'r.imageKeys.firstObject' in runtime and 'r.root.superlayer!=control.layer' in runtime
 assert 'PengSwitchCoreCommit' in prefs and 'PengSwitchCoreCommit' in runtime
 assert 'PSNotifyCommit(); // reselect' in prefs, 'refresh on reselect'
-assert 'CFBundleVersion' in prefs and 'Build %@' in prefs and '0.2.9 (12)' in runtime
+assert 'CFBundleVersion' in prefs and 'Build %@' in prefs and '0.2.9 (13)' in runtime
 assert 'appliedToSwitch:self.toggles[@"enabled"]' in prefs, 'use real switch'
 # This is a local snapshot lock, NOT an independent release approval.
-LOCK_SHA256='d54b815f97443e4e196dce40bc36add01be8110306cb37b7eb9139352c5dbe59'
+LOCK_SHA256='7168e02166d8eaa08e0c2d49652f4becd6410610d4d78936d47e512b2596ac82'
 lockfile=here/'source-lock027.json'
 assert sha(lockfile)==LOCK_SHA256,'unexpected source lock'
 lock=json.loads(lockfile.read_bytes())
@@ -264,4 +273,4 @@ expected={**lock['common'],**lock[scheme]}
 actual={f.relative_to(root).as_posix():sha(f) for f in root.rglob('*') if f.is_file() and not (f.parent.name=='__pycache__' and f.suffix=='.pyc')}
 assert set(actual)==set(expected),('file inventory',sorted(set(actual)^set(expected)))
 assert actual==expected,('source hash',sorted(k for k in actual if actual[k]!=expected[k]))
-print(f'PASS: 0.2.9 build 12 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')
+print(f'PASS: 0.2.9 build 13 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')

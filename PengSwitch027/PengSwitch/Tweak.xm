@@ -10,7 +10,7 @@ static NSHashTable<UISwitch *> *PSControls;
 // Configuration state is main-queue-owned; file I/O and libSandy XPC are not.
 static dispatch_queue_t PSLoadQueue;
 static BOOL PSLoadInFlight=NO, PSLoadAgain=NO, PSLoadAttempted=NO;
-static char PengSwitchCoreDecorationKey, PSGuardKey, PSNativeMutationKey;
+static char PengSwitchCoreDecorationKey, PSGuardKey, PSNativeMutationKey, PSUserTrackingKey;
 static void PSUpdate(UISwitch *control, BOOL animated);
 static void PSRequestPreferences(BOOL force);
 
@@ -35,9 +35,19 @@ static void PSRequestPreferences(BOOL force);
         PengSwitchCoreDecoration *decoration=weakSelf;
         if (!decoration) return;
         decoration.queued=NO;
-        // Read actual isOn after every original handler, including veto/reversion.
+        // A UISwitch can publish its tentative isOn during tracking. Hold the
+        // decoration at the last committed state until UIKit finishes the touch.
         UISwitch *owner=decoration.owner;
-        if (owner) PSUpdate(owner,YES);
+        if (!owner) return;
+        if (owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]) {
+            __weak PengSwitchCoreDecoration *retry=decoration;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(NSEC_PER_MSEC*10)),dispatch_get_main_queue(),^{
+                [retry scheduleRefresh];
+            });
+            return;
+        }
+        objc_setAssociatedObject(owner,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        PSUpdate(owner,YES);
     });
 }
 - (void)nativeValueChanged:(UISwitch *)sender {
@@ -87,24 +97,15 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
         CALayer *root=decoration.renderer.root;
         BOOL attaching=root.superlayer!=control.layer;
         if (attaching) [control.layer addSublayer:root];
-        // Themes 09/17 retain their opaque decoration during native tracking;
-        // actual isOn stays authoritative. No speculative drag position/events.
-        BOOL tracking=control.isTracking;
+        BOOL tracking=control.isTracking ||
+            [objc_getAssociatedObject(control,&PSUserTrackingKey) boolValue];
         BOOL keepCustom=PSKeepsCustomAppearance(PSSelectedTheme(PSPrefs));
         root.hidden=(tracking && !keepCustom) || control.hidden || control.alpha<=0;
         BOOL appActive=!PSInactive &&
             UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
-        if (tracking && !keepCustom) {
-            // Leaving a custom theme mid-gesture must clear its opaque cover,
-            // 64pt geometry and mirrored state layers even while hidden. Pure
-            // legacy-to-legacy tracking still takes the unchanged fallback.
-            if (root.backgroundColor!=NULL) {
-                BOOL rtl=control.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft;
-                [decoration.renderer applyPreferences:PSPrefs on:control.isOn bounds:bounds
-                                                  rtl:rtl enabled:control.enabled active:NO animated:NO];
-            }
-            // Keep the pre-gesture state for the eventual animated ValueChanged.
-            // A background/reduce-motion notification must still stop all motion.
+        // Do not consume UIKit's provisional thumb position/state during a touch.
+        // end/cancel/valueChanged coalesce into one post-tracking committed read.
+        if (tracking) {
             if (!appActive || UIAccessibilityIsReduceMotionEnabled()) [decoration.renderer stop];
             return;
         }
@@ -191,7 +192,7 @@ static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef 
 + (NSDictionary *)appliedToSwitch:(UISwitch *)control;
 @end
 @implementation PengSwitchCoreStatus
-+ (NSString *)runtimeBuild { return @"0.2.9 (12)"; }
++ (NSString *)runtimeBuild { return @"0.2.9 (13)"; }
 + (NSDictionary *)appliedToSwitch:(UISwitch *)control {
     if (!NSThread.isMainThread || !control || !control.window || PSIsPreview(control)) return nil;
     PengSwitchCoreRenderer *r=((PengSwitchCoreDecoration *)objc_getAssociatedObject(control,&PengSwitchCoreDecorationKey)).renderer;
@@ -215,17 +216,6 @@ static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
     objc_setAssociatedObject(control,&PSNativeMutationKey,depth ? @(depth) : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static BOOL PSKeepsCustomTracking(UISwitch *control) {
-    return NSThread.isMainThread && !PSIsPreview(control) &&
-        PSBool(PSPrefs,@"enabled",NO) && PSKeepsCustomAppearance(PSSelectedTheme(PSPrefs));
-}
-static void PSRefreshAfterCustomTracking(UISwitch *control) {
-    PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(control,&PengSwitchCoreDecorationKey);
-    // Same coalesced reader as ValueChanged, after native handlers and vetoes.
-    // It never sends an event, modifies isOn, or enlarges the native hit area.
-    [decoration scheduleRefresh];
-}
-
 %group PSAppSwitch
 %hook UISwitch
 - (void)layoutSubviews { %orig; PSUpdate(self,YES); }
@@ -241,30 +231,25 @@ static void PSRefreshAfterCustomTracking(UISwitch *control) {
     if (!depth) PSUpdate(self,NO);
 }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    BOOL keepCustom=PSKeepsCustomTracking(self), result=NO;
-    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
-    @try { result=%orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
-    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
+    objc_setAssociatedObject(self,&PSUserTrackingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL result=%orig;
+    if (!result) objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return result;
 }
 - (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    BOOL keepCustom=PSKeepsCustomTracking(self), result=NO;
-    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
-    @try { result=%orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
-    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
-    return result;
+    return %orig;
 }
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    BOOL keepCustom=PSKeepsCustomTracking(self);
-    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
-    @try { %orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
-    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
+    %orig;
+    objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(self,&PengSwitchCoreDecorationKey);
+    [decoration scheduleRefresh];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
-    BOOL keepCustom=PSKeepsCustomTracking(self);
-    NSUInteger depth=keepCustom ? PSBeginNativeMutation(self) : 0;
-    @try { %orig; } @finally { if (keepCustom) PSEndNativeMutation(self,depth); }
-    if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);
+    %orig;
+    objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(self,&PengSwitchCoreDecorationKey);
+    [decoration scheduleRefresh];
 }
 - (void)setEnabled:(BOOL)enabled { %orig; PSUpdate(self,NO); }
 %end

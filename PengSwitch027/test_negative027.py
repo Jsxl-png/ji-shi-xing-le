@@ -16,8 +16,12 @@ def run(root,expected='',option=''):
     print('REJECT:',expected)
 
 cases=[
- ('Tweak.xm','owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]','owner.isTracking || NO','defer until touch ends'),
- ('Tweak.xm','if (tracking) {','if (NO) {','do not consume provisional state'),
+ ('Tweak.xm','if (tracking || commitPending) {','if (tracking) {','do not consume provisional state'),
+ ('Tweak.xm','if (remaining>0) {','if (NO) {','ordering: remaining>0'),
+ ('Tweak.xm','BOOL commitPending=objc_getAssociatedObject(control,&PSUserCommitPendingKey)!=nil;','BOOL commitPending=NO;','ordering: BOOL commitPending=objc_getAssociatedObject(control,&PSUserCommitPendingKey)!=nil;'),
+ ('Tweak.xm','PSUserCommitPendingKey) doubleValue','0','ordering: PSUserCommitPendingKey) doubleValue'),
+ ('Tweak.xm','- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {\n    // Set this BEFORE UIKit dispatches ValueChanged / target-action from %orig.\n    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n    %orig;','- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {\n    %orig;\n    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);','barrier must precede UIKit action dispatch'),
+
  ('Tweak.xm','PSUserTrackingKey,@YES','PSOtherTrackingKey,@YES','mark touch before native mutation'),
  ('Tweak.xm','if (!PSPrefs) PSRequestPreferences(YES);\n    [self scheduleRefresh];','if (!PSPrefs) PSRequestPreferences(YES);\n    [self nativeValueChanged:sender];','value changed refresh'),
  ('Tweak.xm','NSEC_PER_MSEC*10','NSEC_PER_MSEC*0','defer until touch ends'),

@@ -10,7 +10,7 @@ static NSHashTable<UISwitch *> *PSControls;
 // Configuration state is main-queue-owned; file I/O and libSandy XPC are not.
 static dispatch_queue_t PSLoadQueue;
 static BOOL PSLoadInFlight=NO, PSLoadAgain=NO, PSLoadAttempted=NO;
-static char PengSwitchCoreDecorationKey, PSGuardKey, PSNativeMutationKey, PSUserTrackingKey;
+static char PengSwitchCoreDecorationKey, PSGuardKey, PSNativeMutationKey, PSUserTrackingKey, PSUserCommitPendingKey;
 static void PSUpdate(UISwitch *control, BOOL animated);
 static void PSRequestPreferences(BOOL force);
 
@@ -46,6 +46,20 @@ static void PSRequestPreferences(BOOL force);
             });
             return;
         }
+        // Allow the app's ValueChanged targets and immediate main-queue
+        // write-backs to finish before consuming the switch's committed state.
+        NSTimeInterval deadline=[objc_getAssociatedObject(owner,&PSUserCommitPendingKey) doubleValue];
+        NSTimeInterval remaining=deadline-CACurrentMediaTime();
+        if (remaining>0) {
+            __weak PengSwitchCoreDecoration *retry=decoration;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(remaining*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                [retry scheduleRefresh];
+            });
+            return;
+        }
+        // Native target callbacks may synchronously invoke setOn/layout. The
+        // pending barrier protects this single final animated state commit.
+        objc_setAssociatedObject(owner,&PSUserCommitPendingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(owner,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         PSUpdate(owner,YES);
     });
@@ -99,13 +113,14 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
         if (attaching) [control.layer addSublayer:root];
         BOOL tracking=control.isTracking ||
             [objc_getAssociatedObject(control,&PSUserTrackingKey) boolValue];
+        BOOL commitPending=objc_getAssociatedObject(control,&PSUserCommitPendingKey)!=nil;
         BOOL keepCustom=PSKeepsCustomAppearance(PSSelectedTheme(PSPrefs));
         root.hidden=(tracking && !keepCustom) || control.hidden || control.alpha<=0;
         BOOL appActive=!PSInactive &&
             UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
-        // Do not consume UIKit's provisional thumb position/state during a touch.
-        // end/cancel/valueChanged coalesce into one post-tracking committed read.
-        if (tracking) {
+        // Do not consume UISwitch's provisional or just-committed state. A
+        // private queued callback clears the barrier and renders the final value.
+        if (tracking || commitPending) {
             if (!appActive || UIAccessibilityIsReduceMotionEnabled()) [decoration.renderer stop];
             return;
         }
@@ -192,9 +207,10 @@ static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef 
 + (NSDictionary *)appliedToSwitch:(UISwitch *)control;
 @end
 @implementation PengSwitchCoreStatus
-+ (NSString *)runtimeBuild { return @"0.2.9 (13)"; }
++ (NSString *)runtimeBuild { return @"0.2.9 (14)"; }
 + (NSDictionary *)appliedToSwitch:(UISwitch *)control {
     if (!NSThread.isMainThread || !control || !control.window || PSIsPreview(control)) return nil;
+    if (objc_getAssociatedObject(control,&PSUserTrackingKey) || objc_getAssociatedObject(control,&PSUserCommitPendingKey)) return nil;
     PengSwitchCoreRenderer *r=((PengSwitchCoreDecoration *)objc_getAssociatedObject(control,&PengSwitchCoreDecorationKey)).renderer;
     NSUInteger i=r.lastOn ? 1u : 0u;
     NSString *key=r.imageKeys.firstObject;
@@ -240,12 +256,15 @@ static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
     return %orig;
 }
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    // Set this BEFORE UIKit dispatches ValueChanged / target-action from %orig.
+    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(self,&PengSwitchCoreDecorationKey);
     [decoration scheduleRefresh];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
+    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(self,&PengSwitchCoreDecorationKey);

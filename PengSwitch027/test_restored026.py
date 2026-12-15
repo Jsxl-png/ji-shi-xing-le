@@ -43,12 +43,14 @@ print('PASS: 3 original 026 renderer blocks: idle rotation, motion eligibility a
 # through UIKit tracking, then render exactly once from the committed state.
 source=(base/'Tweak.xm').read_text()
 update=source.split('static void PSUpdate(UISwitch *control, BOOL animated) {',1)[1].split('\nstatic void PSRefreshAll(',1)[0]
-assert 'if (tracking) {' in update and update.index('if (tracking) {') < update.index('applyPreferences:PSPrefs on:control.isOn'), 'freeze during tracking'
+assert 'if (tracking || commitPending) {' in update and update.index('if (tracking || commitPending) {') < update.index('applyPreferences:PSPrefs on:control.isOn'), 'freeze during tracking and app write-back'
 schedule=source.split('- (void)scheduleRefresh {',1)[1].split('\n}',1)[0]
 assert 'owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]' in schedule and 'dispatch_after' in schedule, 'defer queued refresh'
 begin=source.split('- (BOOL)beginTrackingWithTouch:',1)[1].split('- (BOOL)continueTrackingWithTouch:',1)[0]
 assert begin.index('PSUserTrackingKey,@YES') < begin.index('%orig;'), 'mark prior to UISwitch mutation'
 for sig,nxt in [('- (void)endTrackingWithTouch:','- (void)cancelTrackingWithEvent:'),('- (void)cancelTrackingWithEvent:','- (void)setEnabled:')]:
- part=source.split(sig,1)[1].split(nxt,1)[0]
- assert part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('scheduleRefresh'), 'commit after tracking: '+sig
-print('PASS: post-tracking committed-state animation path')
+    part=source.split(sig,1)[1].split(nxt,1)[0]
+    for marker in ('PSUserCommitPendingKey,@(CACurrentMediaTime()+.08)','PSUserTrackingKey,nil','[decoration scheduleRefresh]'):
+        assert marker in part, (sig,marker)
+    assert part.index('PSUserCommitPendingKey,@(CACurrentMediaTime()+.08)') < part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('[decoration scheduleRefresh]'), 'barrier must precede UIKit action dispatch'
+print('PASS: post-tracking commit barrier spans UIKit action dispatch')

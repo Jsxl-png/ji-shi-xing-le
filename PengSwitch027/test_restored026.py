@@ -32,6 +32,7 @@ sections=[('PSRenderer.h',
   'cf29c942ebcfad1aac06b274b48c47351a389ed524f04c360d9da993f730ad04')]
 for name, begin, end, digest in sections:
     source=(base/name).read_text().replace('PengSwitchCoreDecoration','PSDecoration').replace('PengSwitchCoreRenderer','PSRuntimeRenderer')
+    source=source.replace('BOOL canAnimate=PSShouldAnimateCommittedSwitchChange(animated,self.configured,onChanged,\n        reconfigured,geometryChanged,customReload,self.lastActive,active,\n        self.lastEnabled,enabled,reduced);','BOOL canAnimate=animated && onChanged && !reconfigured && !geometryChanged && !customReload &&\n        self.lastActive && active && self.lastEnabled && enabled && !reduced;')
     i=source.index(begin); j=source.index(end,i)
     block=source[i:j]
     if begin==start:
@@ -42,15 +43,17 @@ print('PASS: 3 original 026 renderer blocks: idle rotation, motion eligibility a
 # The revised event path intentionally differs: hold provisional UISwitch state
 # through UIKit tracking, then render exactly once from the committed state.
 source=(base/'Tweak.xm').read_text()
-update=source.split('static void PSUpdate(UISwitch *control, BOOL animated) {',1)[1].split('\nstatic void PSRefreshAll(',1)[0]
-assert 'if (tracking || commitPending) {' in update and update.index('if (tracking || commitPending) {') < update.index('applyPreferences:PSPrefs on:control.isOn'), 'freeze during tracking and app write-back'
+update=source.split('static void PSUpdate(UISwitch *control) {',1)[1].split('\nstatic void PSRefreshAll(',1)[0]
+assert update.index('if (tracking) {') < update.index('applyPreferences:PSPrefs on:nativeOn'), 'freeze during tracking'
+assert update.index('if (live && changed) {') < update.index('[decoration scheduleRefresh];') < update.index('applyPreferences:PSPrefs on:nativeOn'), 'merge live changes before consuming lastOn'
 schedule=source.split('- (void)scheduleRefresh {',1)[1].split('\n}',1)[0]
-assert 'owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]' in schedule and 'dispatch_after' in schedule, 'defer queued refresh'
+assert 'owner.isTracking' in schedule and 'dispatch_after' in schedule, 'defer queued refresh'
+assert schedule.count('dispatch_async(dispatch_get_main_queue()')==2
+assert 'current.committing=YES;' in schedule and 'current.committing=NO;' in schedule
 begin=source.split('- (BOOL)beginTrackingWithTouch:',1)[1].split('- (BOOL)continueTrackingWithTouch:',1)[0]
 assert begin.index('PSUserTrackingKey,@YES') < begin.index('%orig;'), 'mark prior to UISwitch mutation'
 for sig,nxt in [('- (void)endTrackingWithTouch:','- (void)cancelTrackingWithEvent:'),('- (void)cancelTrackingWithEvent:','- (void)setEnabled:')]:
     part=source.split(sig,1)[1].split(nxt,1)[0]
-    for marker in ('PSUserCommitPendingKey,@(CACurrentMediaTime()+.08)','PSUserTrackingKey,nil','[decoration scheduleRefresh]'):
-        assert marker in part, (sig,marker)
-    assert part.index('PSUserCommitPendingKey,@(CACurrentMediaTime()+.08)') < part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('[decoration scheduleRefresh]'), 'barrier must precede UIKit action dispatch'
-print('PASS: post-tracking commit barrier spans UIKit action dispatch')
+    assert part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('[decoration scheduleRefresh]'), 'native final state first'
+assert 'PSUpdate(self,' not in source and 'animated:animated' not in source, 'host animation flags no longer consume transitions'
+print('PASS: coalesced global committed-state protocol; original theme motion retained')

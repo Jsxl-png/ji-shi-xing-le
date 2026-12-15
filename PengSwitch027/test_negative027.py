@@ -10,18 +10,18 @@ def run(root,expected='',option=''):
     args=[sys.executable,'-B']+([option] if option else [])+['verify_source027.py',str(root)]
     res=subprocess.run(args,text=True,capture_output=True)
     if not expected:
-        assert not res.returncode and 'PASS: 0.2.9' in res.stdout,res.stderr
+        assert not res.returncode and 'PASS: 0.2.10' in res.stdout,res.stderr
         return
     assert res.returncode and expected in res.stderr.splitlines()[-1], (expected,res.stdout,res.stderr[-600:])
     print('REJECT:',expected)
 
 cases=[
- ('Tweak.xm','if (tracking || commitPending) {','if (tracking) {','do not consume provisional state'),
- ('Tweak.xm','if (remaining>0) {','if (NO) {','ordering: remaining>0'),
- ('Tweak.xm','BOOL commitPending=objc_getAssociatedObject(control,&PSUserCommitPendingKey)!=nil;','BOOL commitPending=NO;','ordering: BOOL commitPending=objc_getAssociatedObject(control,&PSUserCommitPendingKey)!=nil;'),
- ('Tweak.xm','PSUserCommitPendingKey) doubleValue','0','ordering: PSUserCommitPendingKey) doubleValue'),
- ('Tweak.xm','- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {\n    // Set this BEFORE UIKit dispatches ValueChanged / target-action from %orig.\n    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n    %orig;','- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {\n    %orig;\n    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);','barrier must precede UIKit action dispatch'),
-
+ ('Tweak.xm','if (live && changed) {','if (NO) {','defer live state consumption'),
+ ('Tweak.xm','animated:!attaching];','animated:NO];','host setter must not disable theme motion'),
+ ('Tweak.xm','BOOL usableBounds=isfinite(bounds.origin.x) && isfinite(bounds.origin.y) &&\n            isfinite(bounds.size.width) && isfinite(bounds.size.height) &&\n            bounds.size.width>0 && bounds.size.height>0;','BOOL usableBounds=YES;','all valid UISwitch geometries'),
+ ('Tweak.xm','current.committing=YES;','current.committing=NO;','ordering: current.committing=YES;'),
+ ('PSCommittedTransition.h','return configured && onChanged && animationAllowed','return animationAllowed','committed animation helper policy'),
+ ('Tweak.xm','if (tracking) {','if (NO) {','do not consume provisional state'),
  ('Tweak.xm','PSUserTrackingKey,@YES','PSOtherTrackingKey,@YES','mark touch before native mutation'),
  ('Tweak.xm','if (!PSPrefs) PSRequestPreferences(YES);\n    [self scheduleRefresh];','if (!PSPrefs) PSRequestPreferences(YES);\n    [self nativeValueChanged:sender];','value changed refresh'),
  ('Tweak.xm','NSEC_PER_MSEC*10','NSEC_PER_MSEC*0','defer until touch ends'),
@@ -44,7 +44,7 @@ cases=[
  ('PSTheme.h','@"purple", @"blue",','@"blue", @"purple",','legacy order'),
  ('PSReferenceThemes.h','ids=@[@"ref_pixel",','ids=@[@"ref_ring",','new theme order'),
  ('PSReferenceData.h','// pixel 0 track','// cat 0 track','scene order'),
- ('control','Version: 0.2.9','Version: 0.2.9\nVersion: 0.2.6','version field'),
+ ('control','Version: 0.2.10','Version: 0.2.10\nVersion: 0.2.6','version field'),
  ('PSReferenceRenderer.inc','// Reference artwork','// Other artwork','source hash'),
 ]
 with tempfile.TemporaryDirectory() as td:

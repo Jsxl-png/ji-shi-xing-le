@@ -17,7 +17,7 @@ run(*py,'test_restored026.py')
 with tempfile.TemporaryDirectory(prefix='ps027-check-') as root:
     dest=Path(root)
     cxx=os.getenv('CXX') or shutil.which('clang++-16') or shutil.which('clang++') or 'c++'
-    for name in ('test_layout_art',):
+    for name in ('test_layout_art','test_committed_transition'):
         run(cxx,'-std=c++17','-Wall','-Wextra','-Werror','-IPengSwitch',name+'.cpp','-o',dest/name)
         run(dest/name,cwd=src)
     for scheme in ('rootless','roothide'):

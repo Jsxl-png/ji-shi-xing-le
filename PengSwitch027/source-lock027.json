@@ -3,13 +3,14 @@
     ".gitignore": "43469db4b42692a3159d82e68c1770b6affc75921833e4043f99c968d2027a2f",
     "COMPATIBILITY.md": "78f17f0da729c8ddd842d31b930e18fe24a38f15b77ceb50f815891a2fc64b74",
     "Makefile": "9d43631a6f3f578fcb3bcffe945e54e3736d0f5e37362a140f5e8e4c8594c8cb",
+    "PSCommittedTransition.h": "3f82fe3960775cb13e3e537e88de0ff45690d5dcb2e71a126dc03f11b97589ef",
     "PSGlobalAccess.h": "fb2ec7761fe08decfb600fec0e1a3b39c9d7c934129cdfd91a7d1dff461f3971",
     "PSReferenceData.h": "aff57526ecb40bc2cc9c3bc1c6e581892578cb379db8996cb7f5aead54e5c182",
     "PSReferenceMotion.h": "066eed081077622c76be76e84c7dbdeee9c352bbb67c0a148a65ace72e1121b1",
     "PSReferenceRaster.h": "792f45a38c30455d651fe6d3b5025688f8162cdb414246cbc2ea0badce532749",
     "PSReferenceRenderer.inc": "7ad40d716f40bf5c808eb36cf15e46ac329dd52f33ad25df17233246df8f9356",
     "PSReferenceThemes.h": "1b58fdddc77faeb59d672817f848c3315cdcc623a4556d72f9116daaa150295a",
-    "PSRenderer.h": "8901cfa7c370eaf0f746857d714602955baa582ebcb5f8b8b7608c9a444fcb27",
+    "PSRenderer.h": "d3fbbba9f90a2947af668989705943cd44469344e3e3698519a795e79e58a0ce",
     "PSRingMorphTheme.h": "521e40e20e72fe0d22ab5356b497d24cdce7d5eec92cfcb3c35bbe9fbff641e5",
     "PSSimpleThemes.h": "82b3e4bd603dd9e8f5e031fe6a37fcc360c6fb3f26748f4cf071b416f40c0135",
     "PSTheme.h": "0c63e5f63ed72fbe147f4cd08355d1a4bbc32897e349e69ffb2b6717ae104d04",
@@ -17,7 +18,7 @@
     "PSVideoThemes.h": "09bfc801c8bf5c1e1e0fbfd60463aa956bf0356b81f4634952475475b1b124a9",
     "PengSwitchCore.plist": "c6b6446bf8c3cfe09f098be0207c03259688fbff7f07e72b2c28592ea92baa36",
     "README.md": "161d941ca8a2927c98bf5d88e3ea10c99d1dffd881f081d02f7b391be9fbb481",
-    "Tweak.xm": "71707eb3402ada3186e191df10e38e9f0364cbce68962b0ff31d529c52e3f5b8",
+    "Tweak.xm": "5ea6901fb40a5b859bfb516c1573a35efe2dbfce27c886dec57795a2f4aa448d",
     "build-support/README.md": "440e84346c33b3ccaa85c170ebdc7dbd0986f0f47d3884759fdcf7069ecb88c4",
     "build-support/assemble_release.py": "e266f7d7cd4e35ef3a280b56f0c474b085cd006ca4c38bca8badb9fcc5ffa07a",
     "build-support/libsandy-roothide.tbd": "2033519e10309ab85aa09e74205ee7e37443d325fb7b308adc8680c084dcf9a8",
@@ -51,7 +52,7 @@
     "build-support/tests/run026.py": "ccdfe6609e3fc968bcc0c07dab799d28ec6c31d318601889bec9d1964bea7c27",
     "build026-theme-contract.md": "43f4837aa85b3d55220732e3d0def90d64243a9a4f8354173a44e2254f3c7898",
     "docs/VIDEO-REFERENCE-THEME-SET.md": "2d2b39e7c62cdd4fa22402549173c1744f258b4cc31871cea3d12667d1c00ad4",
-    "prefs/Info.plist": "8fa95d6c1cbb918e923d12d68dda1c39b8800d2cd636fe45747bfafcc9946d30",
+    "prefs/Info.plist": "f22add8aee3ced4a4e080a73c51b8b1a0fa49833ee25aa5ed411c957147a3584",
     "prefs/Makefile": "4984759b9f4f8b7699e5fdd06b4a246d464a4a5de39756dd387af9361da10447",
     "prefs/PSPrefs.m": "9d64bdbb28fd7fdf118da5bb62afcb7e4ea824bd7e16fba686e66794fa83c17c",
     "prefs/PSPreviewFit.h": "0c4de0c07678e35dada4a11c6378764f9d5e5f71774b27e200ef8151d69f93d9",
@@ -82,12 +83,12 @@
     "video-theme-preview.html": "05e8c700baacb010415330a9906705940a776c675b3aa75bbb0dab2455366429"
   },
   "roothide": {
-    "control": "698a8bcb48894573c81003c0e42f331fa7e7905f884de675a7439ee7a299b82c",
+    "control": "4936c19430a2fabd1565bba61d515d3ad0f7d76bd0d6bc3bd7d5296c80a0c850",
     "layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist": "1271ad87cdac46d4a80e4c9f119e2c5573ab0abb447e86848813c7bf443596d9",
     "layout/Library/libSandy/PengSwitch_ReadOnly.plist": "15463030d852ac9ec6e7ffffce4dea705200baf712031db630d6a7a5865b7f18"
   },
   "rootless": {
-    "control": "4fa22c853495147d1da6fb361890faa58498e5006c031f27887ec60128da56d5",
+    "control": "6fc9f24169302024e8370ee19200431fd316cf132bed12c47e99262debc8cd2c",
     "layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist": "425b3a9ce7f0b2f61ac04f0d7e3b1570d8e75f3db546792438b5479855d536de",
     "layout/Library/libSandy/PengSwitch_ReadOnly.plist": "3012bbab74db6b47a36ca4de3df94908e5f70af9dd0b01e384cb77f4e77aed58"
   }

@@ -31,8 +31,8 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.9'
-assert info['CFBundleVersion'] == '14'
+assert info['CFBundleShortVersionString'] == '0.2.10'
+assert info['CFBundleVersion'] == '15'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
 verify_entry(entry, scheme)
@@ -82,17 +82,19 @@ assert 'PSBool(PSPrefs,@"enabled",NO)' in runtime
 assert '@interface PengSwitchCoreDecoration : NSObject' in runtime
 assert 'forControlEvents:UIControlEventValueChanged' in runtime
 assert 'nativeValueChanged:' in runtime and 'scheduleRefresh' in runtime
-assert 'decoration.queued=NO;' in runtime and 'if (!owner) return;' in runtime, 'queued event refresh'
-assert 'owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]' in runtime and 'NSEC_PER_MSEC*10' in runtime, 'defer until touch ends'
-update=runtime.split('static void PSUpdate(UISwitch *control, BOOL animated) {',1)[1].split('\nstatic void PSRefreshAll(',1)[0]
-assert 'if (tracking || commitPending) {' in update and update.index('if (tracking || commitPending) {') < update.index('applyPreferences:PSPrefs on:control.isOn'), 'do not consume provisional state'
+assert 'decoration.queued=NO;' in runtime and 'if (!owner) { decoration.queued=NO; return; }' in runtime, 'queued event refresh'
+assert 'owner.isTracking' in runtime and 'NSEC_PER_MSEC*10' in runtime, 'defer until touch ends'
+update=runtime.split('static void PSUpdate(UISwitch *control) {',1)[1].split('\nstatic void PSRefreshAll(',1)[0]
+assert 'if (tracking) {' in update and update.index('if (tracking) {') < update.index('applyPreferences:PSPrefs on:nativeOn'), 'do not consume provisional state'
+assert 'if (live && changed) {' in update and 'if (!decoration.committing)' in update and update.index('[decoration scheduleRefresh];') < update.index('applyPreferences:PSPrefs on:nativeOn'), 'defer live state consumption'
+assert 'animated:!attaching];' in update and 'animated:animated' not in runtime and 'PSUpdate(self,' not in runtime, 'host setter must not disable theme motion'
+assert 'BOOL usableBounds=isfinite(bounds.origin.x)' in update and 'bounds.size.width>0 && bounds.size.height>0' in update and 'BOOL standard=' not in update, 'all valid UISwitch geometries'
+assert 'PSUserCommitPendingKey' not in runtime and 'CACurrentMediaTime()+.08' not in runtime, 'no fixed commit deadline'
 begin=runtime.split('- (BOOL)beginTrackingWithTouch:',1)[1].split('- (BOOL)continueTrackingWithTouch:',1)[0]
 assert 'PSUserTrackingKey,@YES' in begin and begin.index('PSUserTrackingKey,@YES') < begin.index('%orig;'), 'mark touch before native mutation'
 for sig,nextsig in [('- (void)endTrackingWithTouch:','- (void)cancelTrackingWithEvent:'),('- (void)cancelTrackingWithEvent:','- (void)setEnabled:')]:
     part=runtime.split(sig,1)[1].split(nextsig,1)[0]
-    assert '%orig;' in part and 'PSUserTrackingKey,nil' in part and 'scheduleRefresh' in part, 'finish touch before refresh'
-    assert 'PSUserCommitPendingKey,@(CACurrentMediaTime()+.08)' in part, 'set action barrier'
-    assert part.index('PSUserCommitPendingKey,@(CACurrentMediaTime()+.08)') < part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('scheduleRefresh'), 'barrier must precede UIKit action dispatch'
+    assert part.index('%orig;') < part.index('PSUserTrackingKey,nil') < part.index('scheduleRefresh'), 'finish touch before refresh'
 
 assert 'decoration.owner' in runtime
 assert 'PSPreviewSwitch' in runtime and 'PSIsPreview' in runtime
@@ -107,11 +109,15 @@ assert 'presentationLayer' in renderer and 'ps.position' in renderer and 'ps.fad
 assert 'kCAMediaTimingFunctionEaseInEaseOut' in renderer
 assert 'UIAccessibilityIsReduceMotionEnabled()' in renderer
 assert 'applyPreferences:' in renderer and 'transitionSerial' in renderer
+policy=(root/'PSCommittedTransition.h').read_text()
+assert 'int animationAllowed, int configured, int onChanged' in policy, 'committed animation helper signature'
+assert 'return configured && onChanged && animationAllowed' in policy, 'committed animation helper policy'
+assert 'PSShouldAnimateCommittedSwitchChange(animated,self.configured,onChanged,' in renderer, 'renderer uses tested transition gate'
 assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.9' in control and ('Architecture: ' + contract['architecture']) in control
+assert 'Version: 0.2.10' in control and ('Architecture: ' + contract['architecture']) in control
 assert len([x for x in control if x.startswith('Architecture:')]) == 1, 'One native scheme-specific package architecture'
 assert 'Author: 鹏gg' in control
 assert any(x == 'Description: ' + DESCRIPTION for x in control), 'Exact Chinese candidate40 package description'
@@ -163,10 +169,10 @@ for variant, filename in [('rootless', 'libsandy.tbd'), ('roothide', 'libsandy-r
 icons = [x for x in control if x.startswith('Icon:')]
 assert icons == ([] if scheme == 'roothide' else ['Icon: ' + SOURCE_ICON]), 'Source Icon: rootless file fallback, RootHide absent'
 
-# 0.2.9-only contracts. This is a candidate preflight, not a FINAL026 call.
+# 0.2.10-only contracts. This is a candidate preflight, not a FINAL026 call.
 read=lambda name:(root/name).read_text(encoding='utf-8')
 sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
-assert [x for x in control if x.startswith('Version:')]==['Version: 0.2.9'], 'version field'
+assert [x for x in control if x.startswith('Version:')]==['Version: 0.2.10'], 'version field'
 assert [x for x in control if x.startswith('Description:')]==['Description: '+DESCRIPTION]
 assert control.count('Package: com.penggg.dynamicswitch')==1
 assert 'Package: com.penggg.dynamicswitch'==control[0]
@@ -211,14 +217,15 @@ def ordered(body,*tokens):
 # Restrict each assertion to the implementation that actually owns it.
 def method(text,sig):return get(text,sig,'\n}')
 queue=method(runtime,'- (void)scheduleRefresh {')
-ordered(queue,'decoration.queued=NO;','UISwitch *owner=decoration.owner;', 'if (!owner) return;', 'owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]', 'dispatch_after(', '[retry scheduleRefresh];', 'PSUserCommitPendingKey) doubleValue', 'remaining>0', 'PSUpdate(owner,YES);')
-update=method(runtime,'static void PSUpdate(UISwitch *control, BOOL animated) {')
-ordered(update,'if (!control.window) {','[decoration.renderer stop]','BOOL tracking=control.isTracking ||', 'BOOL commitPending=objc_getAssociatedObject(control,&PSUserCommitPendingKey)!=nil;', 'root.hidden=(tracking && !keepCustom)', 'if (tracking || commitPending) {','return;','BOOL active=!root.hidden && appActive;', 'applyPreferences:PSPrefs on:control.isOn', 'animated:animated && !attaching', '[CATransaction commit]')
+ordered(queue,'if (self.queued) return;','self.queued=YES;','UISwitch *owner=decoration.owner;', 'if (!owner) { decoration.queued=NO; return; }', 'if (owner.isTracking) {', 'dispatch_after(', '[retry scheduleRefresh];','PSUserTrackingKey,nil','PengSwitchCoreDecoration *current=weakSelf;', 'current.committing=YES;', '@try { PSUpdate(switchControl); }', '@finally { current.committing=NO; }')
+assert queue.count('dispatch_async(dispatch_get_main_queue()')==2, 'two-turn final read'
+update=method(runtime,'static void PSUpdate(UISwitch *control) {')
+ordered(update,'if (!control.window) {','[decoration.renderer stop]','BOOL tracking=control.isTracking ||', 'root.hidden=(tracking && !keepCustom)', 'if (tracking) {','return;','BOOL active=!root.hidden && appActive;', 'BOOL nativeOn=control.isOn;', 'if (live && changed) {','if (!decoration.committing)', '[decoration scheduleRefresh];', 'return;', 'applyPreferences:PSPrefs on:nativeOn', 'animated:!attaching', '[CATransaction commit]')
 assert 'PSIntent' not in runtime and 'PSTransitionIntent' not in runtime, 'no speculative intent tokens'
-assert 'layoutSubviews { %orig; PSUpdate(self,YES); }' in runtime, 'layout refresh retained'
+assert 'layoutSubviews { %orig; PSUpdate(self); }' in runtime, 'layout refresh retained'
 event=method(runtime,'- (void)nativeValueChanged:(UISwitch *)sender {')
 assert '[self scheduleRefresh];' in event, 'value changed refresh'
-assert 'BOOL canAnimate=animated && onChanged && !reconfigured' in renderer, '026 animation gate'
+assert 'BOOL canAnimate=PSShouldAnimateCommittedSwitchChange(animated,self.configured,onChanged,' in renderer, 'committed animation gate'
 assert 'ordinary.duration=.25;' in renderer and 'bounce.duration=.30;' in renderer,'026 clock'
 assert 'if(reference17)move.duration=PSRefTime(referenceTheme,PSSpeed(prefs));' in renderer,'reference position clock'
 assert 'fade.duration=reference17?PSRefTime(referenceTheme,PSSpeed(prefs)):.25;' in renderer,'reference fade clock'
@@ -263,10 +270,10 @@ assert 'for (NSString *scene in PSReferenceThemeNames())' in theme, 'direct them
 assert 'r.imageKeys.firstObject' in runtime and 'r.root.superlayer!=control.layer' in runtime
 assert 'PengSwitchCoreCommit' in prefs and 'PengSwitchCoreCommit' in runtime
 assert 'PSNotifyCommit(); // reselect' in prefs, 'refresh on reselect'
-assert 'CFBundleVersion' in prefs and 'Build %@' in prefs and '0.2.9 (14)' in runtime
+assert 'CFBundleVersion' in prefs and 'Build %@' in prefs and '0.2.10 (15)' in runtime
 assert 'appliedToSwitch:self.toggles[@"enabled"]' in prefs, 'use real switch'
 # This is a local snapshot lock, NOT an independent release approval.
-LOCK_SHA256='bcfe1ec42d6689f62734f4244277d778e7c93f6866b40ce31154f0b0499d4f8b'
+LOCK_SHA256='2fa32add8529343d2d8c3f016e306018fb69592515319b6371ad70d2332c2a2e'
 lockfile=here/'source-lock027.json'
 assert sha(lockfile)==LOCK_SHA256,'unexpected source lock'
 lock=json.loads(lockfile.read_bytes())
@@ -274,4 +281,4 @@ expected={**lock['common'],**lock[scheme]}
 actual={f.relative_to(root).as_posix():sha(f) for f in root.rglob('*') if f.is_file() and not (f.parent.name=='__pycache__' and f.suffix=='.pyc')}
 assert set(actual)==set(expected),('file inventory',sorted(set(actual)^set(expected)))
 assert actual==expected,('source hash',sorted(k for k in actual if actual[k]!=expected[k]))
-print(f'PASS: 0.2.9 build 14 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')
+print(f'PASS: 0.2.10 build 15 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')

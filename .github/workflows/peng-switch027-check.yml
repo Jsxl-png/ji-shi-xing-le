@@ -1,4 +1,4 @@
-name: PengSwitch 0.2.9 build 14 - verify only
+name: PengSwitch 0.2.10 build 15 - verify only
 'on':
   workflow_dispatch:
 permissions:
@@ -17,7 +17,7 @@ env:
 
 jobs:
   source:
-    name: Check build 14 source and offline contracts
+    name: Check build 15 source and offline contracts
     if: ${{ github.repository == 'Jsxl-png/ji-shi-xing-le' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -117,7 +117,7 @@ jobs:
           bash PengSwitch027/build_native027.sh "$THEOS_PACKAGE_SCHEME" "$GITHUB_WORKSPACE/out/$THEOS_PACKAGE_SCHEME"
       - uses: actions/upload-artifact@v4
         with:
-          name: PengSwitch027-b14-${{ matrix.scheme }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: PengSwitch027-b15-${{ matrix.scheme }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: out/${{ matrix.scheme }}/*
           if-no-files-found: error
           retention-days: 7

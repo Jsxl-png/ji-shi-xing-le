@@ -10,14 +10,15 @@ static NSHashTable<UISwitch *> *PSControls;
 // Configuration state is main-queue-owned; file I/O and libSandy XPC are not.
 static dispatch_queue_t PSLoadQueue;
 static BOOL PSLoadInFlight=NO, PSLoadAgain=NO, PSLoadAttempted=NO;
-static char PengSwitchCoreDecorationKey, PSGuardKey, PSNativeMutationKey, PSUserTrackingKey, PSUserCommitPendingKey;
-static void PSUpdate(UISwitch *control, BOOL animated);
+static char PengSwitchCoreDecorationKey, PSGuardKey, PSNativeMutationKey, PSUserTrackingKey;
+static void PSUpdate(UISwitch *control);
 static void PSRequestPreferences(BOOL force);
 
 @interface PengSwitchCoreDecoration : NSObject
 @property(nonatomic,weak) UISwitch *owner;
 @property(nonatomic,strong) PengSwitchCoreRenderer *renderer;
 @property(nonatomic) BOOL queued;
+@property(nonatomic) BOOL committing;
 - (void)nativeValueChanged:(UISwitch *)sender;
 - (void)scheduleRefresh;
 @end
@@ -34,34 +35,37 @@ static void PSRequestPreferences(BOOL force);
     dispatch_async(dispatch_get_main_queue(), ^{
         PengSwitchCoreDecoration *decoration=weakSelf;
         if (!decoration) return;
-        decoration.queued=NO;
-        // A UISwitch can publish its tentative isOn during tracking. Hold the
-        // decoration at the last committed state until UIKit finishes the touch.
         UISwitch *owner=decoration.owner;
-        if (!owner) return;
-        if (owner.isTracking || [objc_getAssociatedObject(owner,&PSUserTrackingKey) boolValue]) {
+        if (!owner) { decoration.queued=NO; return; }
+        if (!owner.window || PSInactive || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
+            decoration.queued=NO;
+            objc_setAssociatedObject(owner,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            PSUpdate(owner);
+            return;
+        }
+        if (owner.isTracking) {
+            decoration.queued=NO;
             __weak PengSwitchCoreDecoration *retry=decoration;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(NSEC_PER_MSEC*10)),dispatch_get_main_queue(),^{
                 [retry scheduleRefresh];
             });
             return;
         }
-        // Allow the app's ValueChanged targets and immediate main-queue
-        // write-backs to finish before consuming the switch's committed state.
-        NSTimeInterval deadline=[objc_getAssociatedObject(owner,&PSUserCommitPendingKey) doubleValue];
-        NSTimeInterval remaining=deadline-CACurrentMediaTime();
-        if (remaining>0) {
-            __weak PengSwitchCoreDecoration *retry=decoration;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(remaining*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-                [retry scheduleRefresh];
-            });
-            return;
-        }
-        // Native target callbacks may synchronously invoke setOn/layout. The
-        // pending barrier protects this single final animated state commit.
-        objc_setAssociatedObject(owner,&PSUserCommitPendingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(owner,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        PSUpdate(owner,YES);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            PengSwitchCoreDecoration *current=weakSelf;
+            if (!current) return;
+            current.queued=NO;
+            UISwitch *switchControl=current.owner;
+            if (!switchControl) return;
+            if (switchControl.isTracking || [objc_getAssociatedObject(switchControl,&PSUserTrackingKey) boolValue]) {
+                [current scheduleRefresh];
+                return;
+            }
+            current.committing=YES;
+            @try { PSUpdate(switchControl); }
+            @finally { current.committing=NO; }
+        });
     });
 }
 - (void)nativeValueChanged:(UISwitch *)sender {
@@ -75,7 +79,7 @@ static BOOL PSIsPreview(UISwitch *control) {
     return preview && [control isKindOfClass:preview];
 }
 
-static void PSUpdate(UISwitch *control, BOOL animated) {
+static void PSUpdate(UISwitch *control) {
     if (!NSThread.isMainThread || PSIsPreview(control)) return;
     if ([objc_getAssociatedObject(control,&PSNativeMutationKey) unsignedIntegerValue]) return;
     if ([objc_getAssociatedObject(control,&PSGuardKey) boolValue]) return;
@@ -91,9 +95,9 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
         [PSControls addObject:control];
         if (!PSPrefs) PSRequestPreferences(NO);
         CGRect bounds=control.bounds;
-        CGFloat ratio=bounds.size.height>0 ? bounds.size.width/bounds.size.height : 0;
-        BOOL standard=isfinite(ratio) && fabs(ratio-(51.0/31.0))<.12 &&
-            bounds.size.height>=20 && bounds.size.height<=62;
+        BOOL usableBounds=isfinite(bounds.origin.x) && isfinite(bounds.origin.y) &&
+            isfinite(bounds.size.width) && isfinite(bounds.size.height) &&
+            bounds.size.width>0 && bounds.size.height>0;
         // Observe events even after a failed initial load, without adding a
         // decoration layer until enabled. This is also the retry trigger.
         if (!decoration) {
@@ -103,8 +107,9 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
             // Re-enabling/re-layout never adds a second target/action registration.
             [control addTarget:decoration action:@selector(nativeValueChanged:) forControlEvents:UIControlEventValueChanged];
         }
-        // Opt-in only; removing our root completely restores the native control.
-        if (!PSBool(PSPrefs,@"enabled",NO) || !standard) {
+        // A UISwitch may use a smaller, larger, or accessibility-sized bounds.
+        // Adapt every UIKit UISwitch with finite positive geometry, not only 51x31.
+        if (!PSBool(PSPrefs,@"enabled",NO) || !usableBounds) {
             [decoration.renderer stop]; [decoration.renderer.root removeFromSuperlayer];
             return;
         }
@@ -113,22 +118,41 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
         if (attaching) [control.layer addSublayer:root];
         BOOL tracking=control.isTracking ||
             [objc_getAssociatedObject(control,&PSUserTrackingKey) boolValue];
-        BOOL commitPending=objc_getAssociatedObject(control,&PSUserCommitPendingKey)!=nil;
         BOOL keepCustom=PSKeepsCustomAppearance(PSSelectedTheme(PSPrefs));
         root.hidden=(tracking && !keepCustom) || control.hidden || control.alpha<=0;
         BOOL appActive=!PSInactive &&
             UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
-        // Do not consume UISwitch's provisional or just-committed state. A
-        // private queued callback clears the barrier and renders the final value.
-        if (tracking || commitPending) {
+        // Preserve the last committed theme frame during native touch tracking.
+        if (tracking) {
             if (!appActive || UIAccessibilityIsReduceMotionEnabled()) [decoration.renderer stop];
             return;
         }
         BOOL active=!root.hidden && appActive;
         BOOL rtl=control.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft;
-        [decoration.renderer applyPreferences:PSPrefs on:control.isOn bounds:bounds
-                                          rtl:rtl enabled:control.enabled active:active
-                                     animated:animated && !attaching];
+        PengSwitchCoreRenderer *renderer=decoration.renderer;
+        BOOL nativeOn=control.isOn;
+        BOOL changed=renderer.configured && renderer.lastOn!=nativeOn;
+        BOOL live=renderer.configured && renderer.lastActive && active &&
+            renderer.lastEnabled && control.enabled && !UIAccessibilityIsReduceMotionEnabled() && !attaching;
+        BOOL sameGeometry=CGRectEqualToRect(renderer.lastBounds,bounds) && renderer.lastRTL==rtl;
+        BOOL sameConfiguration=[renderer.preferences isEqualToDictionary:PSPrefs] && renderer.imageKeys!=nil;
+        // A live state delta is pending, not a reason for layout/setter refresh
+        // to settle it. Rebase changed geometry/assets at the old visual state,
+        // then commit the current native value on the next coalesced main turn.
+        if (live && changed) {
+            if (!sameConfiguration || !sameGeometry) {
+                [renderer applyPreferences:PSPrefs on:renderer.lastOn bounds:bounds
+                    rtl:rtl enabled:control.enabled active:active animated:NO];
+            }
+            if (!decoration.committing) {
+                [decoration scheduleRefresh];
+                return;
+            }
+        }
+        // Host setOn:animated:NO is not permission to skip the selected theme's
+        // transition. Initialization/reconfiguration/lifecycle gates still settle.
+        [renderer applyPreferences:PSPrefs on:nativeOn bounds:bounds
+            rtl:rtl enabled:control.enabled active:active animated:!attaching];
     } @finally {
         [CATransaction commit];
         objc_setAssociatedObject(control,&PSGuardKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -136,7 +160,7 @@ static void PSUpdate(UISwitch *control, BOOL animated) {
 }
 
 static void PSRefreshAll(void) {
-    for (UISwitch *control in PSControls.allObjects) PSUpdate(control,NO);
+    for (UISwitch *control in PSControls.allObjects) PSUpdate(control);
 }
 static void PSRequestPreferences(BOOL force) {
     // Only callers on the main queue inspect lifecycle/load flags or PSPrefs.
@@ -207,10 +231,10 @@ static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef 
 + (NSDictionary *)appliedToSwitch:(UISwitch *)control;
 @end
 @implementation PengSwitchCoreStatus
-+ (NSString *)runtimeBuild { return @"0.2.9 (14)"; }
++ (NSString *)runtimeBuild { return @"0.2.10 (15)"; }
 + (NSDictionary *)appliedToSwitch:(UISwitch *)control {
     if (!NSThread.isMainThread || !control || !control.window || PSIsPreview(control)) return nil;
-    if (objc_getAssociatedObject(control,&PSUserTrackingKey) || objc_getAssociatedObject(control,&PSUserCommitPendingKey)) return nil;
+    if (objc_getAssociatedObject(control,&PSUserTrackingKey)) return nil;
     PengSwitchCoreRenderer *r=((PengSwitchCoreDecoration *)objc_getAssociatedObject(control,&PengSwitchCoreDecorationKey)).renderer;
     NSUInteger i=r.lastOn ? 1u : 0u;
     NSString *key=r.imageKeys.firstObject;
@@ -222,7 +246,7 @@ static void PSChanged(CFNotificationCenterRef center,void *observer,CFStringRef 
 @end
 
 // Native setters can synchronously call one another or layoutSubviews. Suppress
-// intermediate refreshes so only the outer public setter decides animation intent.
+// intermediate refreshes; renderer lifecycle gates, not setter flags, decide motion.
 static NSUInteger PSBeginNativeMutation(UISwitch *control) {
     NSUInteger depth=[objc_getAssociatedObject(control,&PSNativeMutationKey) unsignedIntegerValue];
     objc_setAssociatedObject(control,&PSNativeMutationKey,@(depth+1),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -234,17 +258,17 @@ static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
 
 %group PSAppSwitch
 %hook UISwitch
-- (void)layoutSubviews { %orig; PSUpdate(self,YES); }
-- (void)didMoveToWindow { %orig; PSUpdate(self,NO); }
+- (void)layoutSubviews { %orig; PSUpdate(self); }
+- (void)didMoveToWindow { %orig; PSUpdate(self); }
 - (void)setOn:(BOOL)on animated:(BOOL)animated {
     NSUInteger depth=PSBeginNativeMutation(self);
     @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
-    if (!depth) PSUpdate(self,animated);
+    if (!depth) PSUpdate(self);
 }
 - (void)setOn:(BOOL)on {
     NSUInteger depth=PSBeginNativeMutation(self);
     @try { %orig; } @finally { PSEndNativeMutation(self,depth); }
-    if (!depth) PSUpdate(self,NO);
+    if (!depth) PSUpdate(self);
 }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     objc_setAssociatedObject(self,&PSUserTrackingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -253,24 +277,27 @@ static void PSEndNativeMutation(UISwitch *control, NSUInteger depth) {
     return result;
 }
 - (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    return %orig;
+    BOOL result=%orig;
+    if (!result) {
+        objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(self,&PengSwitchCoreDecorationKey);
+        [decoration scheduleRefresh];
+    }
+    return result;
 }
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    // Set this BEFORE UIKit dispatches ValueChanged / target-action from %orig.
-    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(self,&PengSwitchCoreDecorationKey);
     [decoration scheduleRefresh];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
-    objc_setAssociatedObject(self,&PSUserCommitPendingKey,@(CACurrentMediaTime()+.08),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     objc_setAssociatedObject(self,&PSUserTrackingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     PengSwitchCoreDecoration *decoration=objc_getAssociatedObject(self,&PengSwitchCoreDecorationKey);
     [decoration scheduleRefresh];
 }
-- (void)setEnabled:(BOOL)enabled { %orig; PSUpdate(self,NO); }
+- (void)setEnabled:(BOOL)enabled { %orig; PSUpdate(self); }
 %end
 %end
 

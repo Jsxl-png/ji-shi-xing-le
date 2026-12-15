@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import "PSTheme.h"
+#import "PSCommittedTransition.h"
 #include <string.h>
 
 // A separate Objective-C class in each binary avoids runtime/Preferences collisions.
@@ -1353,8 +1354,9 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat sp
     BOOL reduced=UIAccessibilityIsReduceMotionEnabled();
     BOOL onChanged=self.configured && self.lastOn!=on;
     BOOL geometryChanged=!CGRectEqualToRect(self.lastBounds,bounds) || self.lastRTL!=rtl || wide!=wasWide;
-    BOOL canAnimate=animated && onChanged && !reconfigured && !geometryChanged && !customReload &&
-        self.lastActive && active && self.lastEnabled && enabled && !reduced;
+    BOOL canAnimate=PSShouldAnimateCommittedSwitchChange(animated,self.configured,onChanged,
+        reconfigured,geometryChanged,customReload,self.lastActive,active,
+        self.lastEnabled,enabled,reduced);
     BOOL mustSettle=!self.configured || reconfigured || geometryChanged || customReload ||
         !active || !enabled || reduced || !self.lastActive || !self.lastEnabled ||
         (onChanged && !canAnimate);

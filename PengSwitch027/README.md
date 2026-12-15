@@ -1,6 +1,8 @@
-# 鹏的动态开关 0.2.9 · Build 14｜本地构建候选
+# 鹏的动态开关 0.2.10 · Build 15｜正式版本候选
 
-这是源码和构建工具，不是可安装包。Build 14 延迟全局 UISwitch 更新直到 UIKit 及应用同步 Action 收尾后，再统一呈现最终状态过渡；范围覆盖 WeChat、Shadowrocket、时钟/设置等使用标准 UIKit UISwitch 的国内外应用，非标准自绘开关不在 UISwitch Hook 覆盖范围。第 1–23 款保留 0.2.6 原有主题动画，第 24–40 款保留 0.2.8 原有图案、专属时长和分层过渡。保留设置预览及设置首页。
+这是源码和构建工具，不是可安装包。Build 15 修正全局 `setOn:` / `setOn:animated:NO` 把主题状态直接写到终态、后续事件失去动画起点的问题。可见、已初始化的 UIKit UISwitch 状态变化先保留已渲染状态，合并同一轮应用回写后再从原生最终值启动所选主题过渡；取消固定 80ms 截止时间。支持不同有效尺寸的 UISwitch，不修改原生值、事件、手势或命中区域。第 1–23 款保留 0.2.6 主题动画，第 24–40 款保留 0.2.8 图案、专属时长和分层过渡；首绘/后台/禁用/减弱动态仍静态恢复。
+
+本候选正式版号为 **0.2.10**，内部构建号 **Build 15**。本地源码、静态验证通过不代表包已发布或真机适配已完成。适配目标包含微信、Shadowrocket、时钟、系统设置及国内外应用使用的 UIKit UISwitch，并非逐个 App 真机验收结论。未加载插件的进程、自绘控件、网页和非 UISwitch 的自定义 SwiftUI 风格不能由此 Hook 自动覆盖。保留设置预览及设置首页。
 
 ## 验证
 
@@ -33,8 +35,8 @@ bash build_native027.sh roothide "$PWD/out/roothide"
 对每个方案在产物目录执行 `shasum -a 256 -c SHA256SUMS`，再用相同源码的 `verify_deb027.py` 独立复验，例如：
 
 ```sh
-python3 -B verify_deb027.py --scheme rootless out/rootless/com.penggg.dynamicswitch_0.2.9_iphoneos-arm64.deb --store-icon out/rootless/PengSwitch-icon.png
-python3 -B verify_deb027.py --scheme roothide out/roothide/com.penggg.dynamicswitch_0.2.9_iphoneos-arm64e.deb --store-icon out/roothide/PengSwitch-icon.png
+python3 -B verify_deb027.py --scheme rootless out/rootless/com.penggg.dynamicswitch_0.2.10_iphoneos-arm64.deb --store-icon out/rootless/PengSwitch-icon.png
+python3 -B verify_deb027.py --scheme roothide out/roothide/com.penggg.dynamicswitch_0.2.10_iphoneos-arm64e.deb --store-icon out/roothide/PengSwitch-icon.png
 ```
 
 按锁定版本的项目格式验收，不是通用 DEB 解析器。校验代码页哈希不等同于验证签名者身份；静态字符串、选择器及资源不能证明运行行为，也不能证明编译源与二进制完全对应。图标要求生成字节一致，跨平台压缩库差异可能需人工复核。真实安装、注入和真机效果仍未验证。发布流程与商店图标政策不在此草案范围内。

@@ -317,7 +317,6 @@ static inline CALayer *PSCreateEye345Thumb(NSString *theme, BOOL on) {
 }
 
 static inline CALayer *PSCreateTrackEffects(NSString *theme, BOOL on) {
-    if (PSIsReferenceTheme(theme)) return PSReferenceCreateEffects(theme,on,NO,NO);
     if (PSIsSimpleTheme(theme)) return PSSimpleEffects(theme,on,NO);
     NSString *kind=PSTrackMotionKind(theme); if (!kind) return nil;
     CALayer *fx=[CALayer layer]; fx.frame=(CGRect){CGPointZero,PSTrackSizeForTheme(theme)};
@@ -717,10 +716,7 @@ static inline void PSAnimateEye345Thumb(CALayer *fx, NSString *theme, BOOL on, C
 }
 
 // Called only when a per-state motion key starts/changes, never on stable layout.
-static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, BOOL on, CGFloat speed) {
-    NSString *referenceTheme=nil;
-    for (NSString *candidate in PSReferenceThemeNames()) if ([PSTrackMotionKind(candidate) isEqualToString:kind]) { referenceTheme=candidate; break; }
-    if (referenceTheme) { PSRefIdle(fx,referenceTheme,on,speed,YES); return; }
+static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, CGFloat speed) {
     if ([fx.name hasPrefix:@"PengSwitch.TrackFX.eye345."]) { PSAnimateEye345Scene(fx,speed); return; }
     if ([kind hasPrefix:@"video."]) { PSAnimateVideoTrackEffects(fx,kind,speed); return; }
     NSUInteger phase=0;
@@ -864,7 +860,8 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, BOOL on, C
         PS_TRACK_ROOT_CLASS *decorationRoot=[PS_TRACK_ROOT_CLASS layer];
         decorationRoot.trackEffectsOwner=self;
         _root=decorationRoot; _root.name=@"PengSwitch.Decoration";
-        _root.zPosition=1000; _root.bounds=CGRectMake(0,0,51,31);
+        // Keep the independent core above a legacy z=1000 decoration.
+        _root.zPosition=1001; _root.bounds=CGRectMake(0,0,51,31);
         _root.masksToBounds=NO;
         _track=[CALayer layer]; _track.frame=_root.bounds;
         _track.cornerRadius=15.5; _track.masksToBounds=YES;
@@ -1182,7 +1179,7 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, BOOL on, C
     self.trackEffects[index]=fx; self.trackEffectKeys[index]=key;
     [self.tracks[index] addSublayer:fx];
     if (PSIsSimpleTheme(theme)) PSSimpleAnimate(fx,theme,index==1,NO,speed);
-    else PSAnimateTrackEffects(fx,kind,index==1,speed);
+    else PSAnimateTrackEffects(fx,kind,speed);
 }
 
 - (void)clearSimpleThumbForState:(NSUInteger)index {
@@ -1199,7 +1196,7 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, BOOL on, C
 }
 - (void)updateSimpleThumbForState:(NSUInteger)index run:(BOOL)run speed:(CGFloat)speed {
     NSString *theme=PSSelectedTheme(self.preferences);
-    if (!run || self.root.hidden || !(PSIsReferenceTheme(theme) || PSIsSimpleTheme(theme) || PSIsEye345Theme(theme)) ||
+    if (!run || self.root.hidden || !(PSIsSimpleTheme(theme) || PSIsEye345Theme(theme)) ||
         [self.simpleThumbCustomOrigins[index] boolValue] || self.thumbImages[index]==NSNull.null) {
         [self clearSimpleThumbForState:index]; return;
     }
@@ -1209,12 +1206,11 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, BOOL on, C
         [self clearSimpleThumbForState:index];
         UIImage *base=[self.simpleThumbBases[index] isKindOfClass:UIImage.class] ? self.simpleThumbBases[index] : nil;
         if (!base.CGImage) return; // full static fallback, never duplicate foreground
-        fx=PSIsReferenceTheme(theme) ? PSReferenceCreateEffects(theme,index==1,YES,NO) : (PSIsEye345Theme(theme) ? PSCreateEye345Thumb(theme,index==1) : PSSimpleEffects(theme,index==1,YES));
+        fx=PSIsEye345Theme(theme) ? PSCreateEye345Thumb(theme,index==1) : PSSimpleEffects(theme,index==1,YES);
         self.thumbs[index].contents=(__bridge id)base.CGImage;
         self.simpleThumbEffects[index]=fx; self.simpleThumbEffectKeys[index]=key;
         [self.thumbs[index] addSublayer:fx];
-        if (PSIsReferenceTheme(theme)) PSRefIdle(fx,theme,index==1,speed,YES);
-        else if (PSIsEye345Theme(theme)) PSAnimateEye345Thumb(fx,theme,index==1,speed);
+        if (PSIsEye345Theme(theme)) PSAnimateEye345Thumb(fx,theme,index==1,speed);
         else PSSimpleAnimate(fx,theme,index==1,YES,speed);
     }
     // State-specific user decoration scaling does not restart an existing loop.
@@ -1244,10 +1240,7 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, BOOL on, C
     NSUInteger flowVisible=self.lastOn ? 1u : 0u;
     BOOL flowWholeThumb=matteFlow && ![self.simpleThumbCustomOrigins[flowVisible] boolValue] &&
         (!self.transitioning || ![self.simpleThumbCustomOrigins[1u-flowVisible] boolValue]);
-    BOOL eye345=PSIsEye345Theme(PSSelectedTheme(self.preferences));
-    BOOL simple=PSIsSimpleTheme(PSSelectedTheme(self.preferences)) || eye345;
-    // Keep motif animation for themes 3–5 and allow shared full-thumb rotation.
-    BOOL suppressWholeThumbSpin=(simple && !eye345) || ringMorph || flowWholeThumb;
+    BOOL simple=PSIsSimpleTheme(PSSelectedTheme(self.preferences)) || PSIsEye345Theme(PSSelectedTheme(self.preferences));
     CGFloat speed=PSSpeed(self.preferences);
     NSString *key=[NSString stringWithFormat:@"%d:%d:%.6f",run,rotate,(double)speed];
     if (![self.motionKey isEqualToString:key]) {
@@ -1272,8 +1265,8 @@ static inline void PSAnimateTrackEffects(CALayer *fx, NSString *kind, BOOL on, C
         pulse.autoreverses=YES; pulse.repeatCount=HUGE_VALF;
         [self.track addAnimation:pulse forKey:@"ps.breathe"];
     }
-    if (suppressWholeThumbSpin) [self.spin removeAnimationForKey:@"ps.rotate"];
-    if (rotate && !suppressWholeThumbSpin && ![self.spin animationForKey:@"ps.rotate"]) {
+    if (simple || ringMorph || flowWholeThumb) [self.spin removeAnimationForKey:@"ps.rotate"];
+    if (rotate && !simple && !ringMorph && !flowWholeThumb && ![self.spin animationForKey:@"ps.rotate"]) {
         CABasicAnimation *spin=[CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
         spin.fromValue=@0; spin.toValue=@(M_PI*2); spin.duration=speed;
         spin.repeatCount=HUGE_VALF;

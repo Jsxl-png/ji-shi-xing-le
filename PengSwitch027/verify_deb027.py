@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline validation for PengSwitch 0.2.8 / 11 build-only artifacts. No package code runs."""
+"""Offline validation for PengSwitch 0.2.9 / 12 build-only artifacts. No package code runs."""
 import argparse
 import hashlib
 import io
@@ -26,7 +26,7 @@ sys.path.insert(0, str(SRC))
 import verify_deb as legacy
 
 SCHEMES = ('rootless', 'roothide')
-LOCK = '6ed9e5ea127753484d73c64ccb6d3963520aa2f841de29b1c6993f1b9eeb7c12'
+LOCK = 'd54b815f97443e4e196dce40bc36add01be8110306cb37b7eb9139352c5dbe59'
 REF = ['ref_' + x for x in 'pixel circuit orbit vinyl cat ion lens iris bunny dots onoff yesno square liquid teeth crystal tunnel'.split()]
 ARCH = {0: 'arm64', 0x80000002: 'arm64e'}
 TW = 'MobileSubstrate/DynamicLibraries/PengSwitchCore'
@@ -119,7 +119,7 @@ def fields(data):
 
 def control_check(control, source, scheme):
     actual = fields(control)
-    assert actual.get('Version') == '0.2.8', 'requires package version 0.2.8'
+    assert actual.get('Version') == '0.2.9', 'requires package version 0.2.9'
     assert actual.get('Architecture') == legacy.variant_contract(scheme)['architecture'], 'wrong architecture'
     assert re.fullmatch('[1-9][0-9]*', actual.pop('Installed-Size', '')), 'installed size'
     assert actual == fields((source / 'control').read_bytes()), 'control differs from prepared source'
@@ -212,7 +212,7 @@ def features(data, prefs):
         wanted += ['PengSwitchLivePreview', 'updatePreviewLayout', 'previewStageHeightConstraint',
                    'queuePreviewRefreshAnimated:', 'previewPreferences']
     wanted += ['PengSwitchCoreDidApply', 'PengSwitchCoreCommit', 'PengSwitchCoreStatus', 'appliedToSwitch:', 'runtimeBuild']
-    wanted += ['PengSwitchRuntimeStatus'] if prefs else ['PengSwitchCoreRenderer','PengSwitchCoreDecoration','0.2.8 (11)']
+    wanted += ['PengSwitchRuntimeStatus'] if prefs else ['PengSwitchCoreRenderer','PengSwitchCoreDecoration','0.2.9 (12)']
     body = b'\0' + data
     for marker in wanted:
         assert b'\0'+marker.encode()+b'\0' in body, ('missing 027 marker', marker)
@@ -239,7 +239,7 @@ def prepare(scheme, destination):
 
 def info_check(payload, source):
     info = plistlib.loads(payload[BUNDLE + 'Info.plist'])
-    assert (info['CFBundleShortVersionString'], info['CFBundleVersion']) == ('0.2.8', '11'), 'Info version/build'
+    assert (info['CFBundleShortVersionString'], info['CFBundleVersion']) == ('0.2.9', '12'), 'Info version/build'
     for path, original in PLISTS.items():
         actual = plistlib.loads(payload[path])
         expected = plistlib.loads((source / original).read_bytes())
@@ -280,7 +280,7 @@ def validate(path, scheme, store_icon=None):
             icons['external_512'] = icon_check(store_icon.read_bytes(), 512, generator)
     binaries = {name:check_binary(payload[name], Path(name).name, scheme) for name in BINS}
     return dict(result='PASS_STATIC_027', scheme=scheme, sha256=sha(raw), size=len(raw),
-                version='0.2.8', build=11, control=actual, info=info, icons=icons, theme_count=40,
+                version='0.2.9', build=12, control=actual, info=info, icons=icons, theme_count=40,
                 payload_files=len(payload), binaries=binaries, source_lock_sha256=LOCK,
                 scope='Build-only. Structural, feature and page digest checks; not signer or runtime trust.',
                 device_tested=False, released=False)

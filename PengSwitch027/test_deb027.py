@@ -71,8 +71,8 @@ def test_host():
             parsed = v.control_check(control, src, scheme)
             assert ('Icon' in parsed) == (scheme == 'rootless')
             reject('wrong architecture', v.control_check, control, src, other)
-            reject('version 0.2.8', v.control_check, control.replace(b'0.2.8',b'0.2.6'), src, scheme)
-            reject('duplicate control field', v.control_check, control + b'version: 0.2.8\n', src, scheme)
+            reject('version 0.2.9', v.control_check, control.replace(b'0.2.9',b'0.2.6'), src, scheme)
+            reject('duplicate control field', v.control_check, control + b'version: 0.2.9\n', src, scheme)
             reject('control differs', v.control_check, control.replace(b'mobilesubstrate, ',b''), src, scheme)
             reject('control differs', v.control_check, control.replace('40款'.encode(),'23款'.encode()), src, scheme)
             payload = {k:plistlib.dumps(plistlib.loads((src/n).read_bytes()),fmt=plistlib.FMT_BINARY) for k,n in v.PLISTS.items()}

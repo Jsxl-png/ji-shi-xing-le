@@ -33,13 +33,11 @@ class ThemeThumbRotationRegression(unittest.TestCase):
         for name in ("sharingan3", "mangekyo3", "mangekyo6"):
             self.assertIn(f'@"{name}"', self.theme)
 
-    def test_eye_themes_get_shared_full_thumb_spin(self):
-        self.assertIn("BOOL eye345=PSIsEye345Theme(PSSelectedTheme(self.preferences));", self.loop)
-        self.assertIn("BOOL simple=PSIsSimpleTheme(PSSelectedTheme(self.preferences)) || eye345;", self.loop)
-        self.assertIn("BOOL suppressWholeThumbSpin=(simple && !eye345) || ringMorph || flowWholeThumb;", self.loop)
-        self.assertIn("if (rotate && !suppressWholeThumbSpin && ![self.spin animationForKey:@\"ps.rotate\"])", self.loop)
-        self.assertIn("spin.toValue=@(M_PI*2);", self.loop)
-        self.assertIn('if (suppressWholeThumbSpin) [self.spin removeAnimationForKey:@"ps.rotate"];', self.loop)
+    def test_eye_themes_restore_026_motif_rotation(self):
+        self.assertIn('BOOL simple=PSIsSimpleTheme(PSSelectedTheme(self.preferences)) || PSIsEye345Theme(PSSelectedTheme(self.preferences));',self.loop)
+        self.assertIn('if (simple || ringMorph || flowWholeThumb) [self.spin removeAnimationForKey:@"ps.rotate"];',self.loop)
+        self.assertIn('if (rotate && !simple && !ringMorph && !flowWholeThumb', self.loop)
+        self.assertIn('PSAnimateEye345Thumb(fx,theme,index==1,speed);',self.renderer)
 
     def test_on_off_states_follow_global_toggle(self):
         self.assertIn("BOOL visible=self.transitioning || i==(self.lastOn ? 1u : 0u);", self.loop)
@@ -57,8 +55,8 @@ class ThemeThumbRotationRegression(unittest.TestCase):
 
     def test_other_theme_motion_and_global_setting_are_preserved(self):
         def suppressed(simple, eye345, ring=False, flow=False):
-            return (simple and not eye345) or ring or flow
-        self.assertFalse(suppressed(True, True))  # target themes: full spin allowed
+            return simple or eye345 or ring or flow
+        self.assertTrue(suppressed(True, True))  # 026: motif spin only
         self.assertTrue(suppressed(True, False))   # other simple themes unchanged
         self.assertFalse(suppressed(False, False)) # ordinary themes unchanged
         self.assertTrue(suppressed(False, False, ring=True))

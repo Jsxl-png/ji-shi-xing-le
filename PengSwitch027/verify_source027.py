@@ -31,8 +31,8 @@ entry = plist('layout/Library/PreferenceLoader/Preferences/PengSwitchPrefs.plist
 assert entry['isController'] is True and entry['cell'] == 'PSLinkCell'
 assert entry['bundle'] == info['CFBundleExecutable'] == 'PengSwitchPrefs'
 assert entry['detail'] == info['NSPrincipalClass'] == 'PSPrefsController'
-assert info['CFBundleShortVersionString'] == '0.2.8'
-assert info['CFBundleVersion'] == '11'
+assert info['CFBundleShortVersionString'] == '0.2.9'
+assert info['CFBundleVersion'] == '12'
 assert info['MinimumOSVersion'] == '15.0'
 assert info['CFBundleIconFile'] == 'icon.png'
 verify_entry(entry, scheme)
@@ -82,7 +82,7 @@ assert 'PSBool(PSPrefs,@"enabled",NO)' in runtime
 assert '@interface PengSwitchCoreDecoration : NSObject' in runtime
 assert 'forControlEvents:UIControlEventValueChanged' in runtime
 assert 'nativeValueChanged:' in runtime and 'scheduleRefresh' in runtime
-assert 'PSUpdate(owner,YES)' not in runtime and 'if (owner) PSUpdate(owner,animate);' in runtime, 'conditional settle'
+assert 'if (owner) PSUpdate(owner,YES);' in runtime, '026 queued settle'
 assert 'decoration.owner' in runtime
 assert 'PSPreviewSwitch' in runtime and 'PSIsPreview' in runtime
 assert '%group PSAppSwitch' in runtime and '%init(PSAppSwitch)' in runtime
@@ -100,7 +100,7 @@ assert 'invalidateImages' in renderer
 assert 'setDisableActions:YES' in runtime
 assert '%hook UISwitch' in runtime and 'setOn:(BOOL)on animated:(BOOL)animated' in runtime
 control = (root / 'control').read_text().splitlines()
-assert 'Version: 0.2.8' in control and ('Architecture: ' + contract['architecture']) in control
+assert 'Version: 0.2.9' in control and ('Architecture: ' + contract['architecture']) in control
 assert len([x for x in control if x.startswith('Architecture:')]) == 1, 'One native scheme-specific package architecture'
 assert 'Author: 鹏gg' in control
 assert any(x == 'Description: ' + DESCRIPTION for x in control), 'Exact Chinese candidate40 package description'
@@ -152,14 +152,14 @@ for variant, filename in [('rootless', 'libsandy.tbd'), ('roothide', 'libsandy-r
 icons = [x for x in control if x.startswith('Icon:')]
 assert icons == ([] if scheme == 'roothide' else ['Icon: ' + SOURCE_ICON]), 'Source Icon: rootless file fallback, RootHide absent'
 
-# 0.2.8-only contracts. This is a candidate preflight, not a FINAL026 call.
+# 0.2.9-only contracts. This is a candidate preflight, not a FINAL026 call.
 read=lambda name:(root/name).read_text(encoding='utf-8')
 sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
-assert [x for x in control if x.startswith('Version:')]==['Version: 0.2.8'], 'version field'
+assert [x for x in control if x.startswith('Version:')]==['Version: 0.2.9'], 'version field'
 assert [x for x in control if x.startswith('Description:')]==['Description: '+DESCRIPTION]
 assert control.count('Package: com.penggg.dynamicswitch')==1
 assert 'Package: com.penggg.dynamicswitch'==control[0]
-theme=read('PSTheme.h'); intent=read('PSTransitionIntent.h'); refs=read('PSReferenceThemes.h')
+theme=read('PSTheme.h'); refs=read('PSReferenceThemes.h')
 LEGACY.verify025_media_contracts(theme,prefs)
 # Check ordered *actual* catalogue against both frozen IDs and new scope.
 new=['ref_'+x for x in 'pixel circuit orbit vinyl cat ion lens iris bunny dots onoff yesno square liquid teeth crystal tunnel'.split()]
@@ -200,18 +200,25 @@ def ordered(body,*tokens):
 # Restrict each assertion to the implementation that actually owns it.
 def method(text,sig):return get(text,sig,'\n}')
 queue=method(runtime,'- (void)scheduleRefresh {')
-ordered(queue,'decoration.queued=NO;', 'if (decoration->psIntent.trackingDepth) return;', 'PSIntentAdvanceTurn(', 'BOOL animate=PSIntentTake(', 'if (owner) PSUpdate(owner,animate);')
+ordered(queue,'decoration.queued=NO;','UISwitch *owner=decoration.owner;', 'if (owner) PSUpdate(owner,YES);')
 update=method(runtime,'static void PSUpdate(UISwitch *control, BOOL animated) {')
-ordered(update,'if (!control.window) {','PSIntentCancelTracking(', '[decoration.renderer stop]','BOOL trackingHide=PSIntentHideRootForTracking(&decoration->psIntent,keepCustom);','PSIntentStaticRefreshState(', 'applyPreferences:PSPrefs on:renderOn','active:renderActive','BOOL wasHidden=root.hidden;', 'root.hidden=shouldHide || trackingHide;', 'if (wasHidden && !root.hidden && renderActive) [decoration.renderer updateLoops];','[CATransaction commit]')
-ordered(method(runtime,'- (BOOL)continueTrackingWithTouch:'),'result=%orig;', 'if (!result && decoration) PSIntentCancelTracking(&decoration->psIntent);', 'PSUpdate(self,NO);','if (!result && decoration) [decoration scheduleRefresh];','return result;')
-for fn,action in [('endTrackingWithTouch','PSIntentEndTracking'),('cancelTrackingWithEvent','PSIntentCancelTracking')]:
-    ordered(method(runtime,'- (void)'+fn+':'),'%orig;',action+'(&decoration->psIntent);','PSUpdate(self,NO);','[decoration scheduleRefresh];')
-assert 'if (decoration && PSInactive) PSIntentCancelTracking(' in runtime
-assert 'if (decoration && !enabled) PSIntentCancelTracking(' in runtime
-assert 's->trackingDepth=0; PSIntentClear(s);' in intent,'cancel depth'
-assert 's->trackingDepth && !keepsCustomAppearance' in intent
-assert 'if (!s->trackingDepth) PSIntentClear(s);' in intent
-assert 'BOOL suppressWholeThumbSpin=(simple && !eye345) || ringMorph || flowWholeThumb;' in renderer,'eye rotation'
+ordered(update,'if (!control.window) {','[decoration.renderer stop]','BOOL tracking=control.isTracking;', 'root.hidden=(tracking && !keepCustom)', 'if (tracking && !keepCustom)', 'BOOL active=!root.hidden && appActive;', 'applyPreferences:PSPrefs on:control.isOn', 'animated:animated && !attaching', '[CATransaction commit]')
+assert 'PSIntent' not in runtime and 'PSTransitionIntent' not in runtime, 'no tracking tokens'
+assert 'layoutSubviews { %orig; PSUpdate(self,YES); }' in runtime, '026 animated layout'
+assert runtime.count('if (keepCustom && !depth) PSRefreshAfterCustomTracking(self);')==4, '026 tracking'
+event=method(runtime,'- (void)nativeValueChanged:(UISwitch *)sender {')
+assert '[self scheduleRefresh];' in event and 'isTracking' not in event, '026 unconditional event'
+assert 'BOOL canAnimate=animated && onChanged && !reconfigured' in renderer, '026 animation gate'
+assert 'ordinary.duration=.25;' in renderer and 'bounce.duration=.30;' in renderer,'026 clock'
+assert 'if(reference17)move.duration=PSRefTime(referenceTheme,PSSpeed(prefs));' in renderer,'reference position clock'
+assert 'fade.duration=reference17?PSRefTime(referenceTheme,PSSpeed(prefs)):.25;' in renderer,'reference fade clock'
+assert 'return base*MIN(1.85,MAX(.64,speed/2.4));' in read('PSReferenceMotion.h'),'reference speed'
+assert 'if(reference17 && canAnimate)[self startReferenceShot];' in renderer,'reference shot gate'
+assert '_root.zPosition=1001;' in renderer and 'if (themeChanged && decoration.renderer.root.superlayer)' in runtime,'reload real theme'
+assert 'if (!PSPrefs || ![PSPrefs isEqualToDictionary:snapshot])' in runtime and '[decoration scheduleRefresh];' in runtime.split('// A duplicate signal')[-1].split('postNotificationName:')[0], 'duplicate signal'
+assert 'BOOL simple=PSIsSimpleTheme(PSSelectedTheme(self.preferences)) || PSIsEye345Theme(PSSelectedTheme(self.preferences));' in renderer,'eye rotation'
+assert 'if (rotate && !simple && !ringMorph && !flowWholeThumb' in renderer,'eye rotation'
+assert 'double duration=PSRefTime(theme,PSSpeed(self.preferences));' in read('PSReferenceRenderer.inc'), 'reference shot clock'
 ordered(renderer,'if (PSIsReferenceTheme(PSSelectedTheme(prefs))) [keys addObject:@(rtl)];','BOOL imagesChanged=', 'self.lastOn=on; self.lastRTL=rtl;', '[self loadState:on];','BOOL mirror=keepCustom && rtl && ![self.trackCustomOrigins[i] boolValue];')
 assert 'PSRefRaster(reference,on,NO,-1,self.lastRTL)' in renderer
 
@@ -241,15 +248,15 @@ for n,h in final026.binding()['protected_sha256'].items():
     assert (sha(root/('PengSwitchCore.plist' if n=='PengSwitch.plist' else n))!=h)==(n in changed),('unexpected delta vs 026',n)
 assert 'TWEAK_NAME = PengSwitchCore\n' in read('Makefile') and not (root/'PengSwitch.plist').exists()
 assert 'PengSwitchCoreRenderer' in renderer and 'PengSwitchCoreDecoration' in runtime
-assert 'PSApplySnapshot(snapshot);' in runtime and 'PSRefreshAll(themeChanged);' in runtime
+assert 'PSRefreshAll();' in runtime and 'postNotificationName:@"PengSwitchCoreDidApply"' in runtime
 assert 'for (NSString *scene in PSReferenceThemeNames())' in theme, 'direct theme lookup'
 assert 'r.imageKeys.firstObject' in runtime and 'r.root.superlayer!=control.layer' in runtime
 assert 'PengSwitchCoreCommit' in prefs and 'PengSwitchCoreCommit' in runtime
 assert 'PSNotifyCommit(); // reselect' in prefs, 'refresh on reselect'
-assert 'CFBundleVersion' in prefs and 'Build %@' in prefs and '0.2.8 (11)' in runtime
+assert 'CFBundleVersion' in prefs and 'Build %@' in prefs and '0.2.9 (12)' in runtime
 assert 'appliedToSwitch:self.toggles[@"enabled"]' in prefs, 'use real switch'
 # This is a local snapshot lock, NOT an independent release approval.
-LOCK_SHA256='6ed9e5ea127753484d73c64ccb6d3963520aa2f841de29b1c6993f1b9eeb7c12'
+LOCK_SHA256='d54b815f97443e4e196dce40bc36add01be8110306cb37b7eb9139352c5dbe59'
 lockfile=here/'source-lock027.json'
 assert sha(lockfile)==LOCK_SHA256,'unexpected source lock'
 lock=json.loads(lockfile.read_bytes())
@@ -257,4 +264,4 @@ expected={**lock['common'],**lock[scheme]}
 actual={f.relative_to(root).as_posix():sha(f) for f in root.rglob('*') if f.is_file() and not (f.parent.name=='__pycache__' and f.suffix=='.pyc')}
 assert set(actual)==set(expected),('file inventory',sorted(set(actual)^set(expected)))
 assert actual==expected,('source hash',sorted(k for k in actual if actual[k]!=expected[k]))
-print(f'PASS: 0.2.8 build 11 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')
+print(f'PASS: 0.2.9 build 12 {scheme} source preflight; 23+17 IDs, 68 scenes, media/UI, motion and {len(actual)} locked files; not package or device validation')

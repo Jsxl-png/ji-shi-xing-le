@@ -10,30 +10,37 @@ def run(root,expected='',option=''):
     args=[sys.executable,'-B']+([option] if option else [])+['verify_source027.py',str(root)]
     res=subprocess.run(args,text=True,capture_output=True)
     if not expected:
-        assert not res.returncode and 'PASS: 0.2.8' in res.stdout,res.stderr
+        assert not res.returncode and 'PASS: 0.2.9' in res.stdout,res.stderr
         return
     assert res.returncode and expected in res.stderr.splitlines()[-1], (expected,res.stdout,res.stderr[-600:])
     print('REJECT:',expected)
 
 cases=[
+ ('Tweak.xm','PSUpdate(owner,YES);','PSUpdate(owner,NO);','026 queued settle'),
+ ('Tweak.xm','layoutSubviews { %orig; PSUpdate(self,YES);','layoutSubviews { %orig; PSUpdate(self,NO);','026 animated layout'),
+ ('Tweak.xm','if (tracking && !keepCustom) {','if (tracking) {','ordering: if (tracking && !keepCustom)'),
+ ('Tweak.xm','    [self scheduleRefresh];','    if (sender.isTracking) [self scheduleRefresh];','026 unconditional event'),
+ ('Tweak.xm','animated:animated && !attaching','animated:NO','ordering: animated:animated && !attaching'),
+ ('PSRenderer.h','ordinary.duration=.25;','ordinary.duration=0;','026 clock'),
+ ('PSRenderer.h','if(reference17)move.duration=PSRefTime(referenceTheme,PSSpeed(prefs));','','reference position clock'),
+ ('PSRenderer.h','fade.duration=reference17?PSRefTime(referenceTheme,PSSpeed(prefs)):.25;','fade.duration=.25;','reference fade clock'),
+ ('PSReferenceRenderer.inc','double duration=PSRefTime(theme,PSSpeed(self.preferences));','double duration=.25;','reference shot clock'),
+ ('PSReferenceMotion.h','return base*MIN(1.85,MAX(.64,speed/2.4));','return .25;','reference speed'),
+ ('PSRenderer.h','if(reference17 && canAnimate)[self startReferenceShot];','','reference shot gate'),
+ ('Tweak.xm','if (themeChanged && decoration.renderer.root.superlayer)','if (NO)','reload real theme'),
+ ('Tweak.xm','if (!PSPrefs || ![PSPrefs isEqualToDictionary:snapshot])','if (YES)','duplicate signal'),
  ('prefs/PSPrefs.m','PSNotifyCommit(); // reselect','// reselect','refresh on reselect'),
  ('PSTheme.h','for (NSString *scene in PSReferenceThemeNames())','for (NSString *scene in @[])','direct theme lookup'),
  ('prefs/PSPrefs.m','appliedToSwitch:self.toggles[@"enabled"]','appliedToSwitch:self.previewSwitch','use real switch'),
- ('Tweak.xm','PSUpdate(owner,animate);','PSUpdate(owner,YES);','conditional settle'),
- ('Tweak.xm','if (decoration->psIntent.trackingDepth) return;','','ordering: if (decoration->psIntent.trackingDepth)'),
- ('Tweak.xm','if (wasHidden && !root.hidden && renderActive) [decoration.renderer updateLoops];','','ordering: if (wasHidden'),
- ('Tweak.xm','if (!result && decoration) PSIntentCancelTracking(&decoration->psIntent);\n    PSUpdate(self,NO);','PSUpdate(self,NO);','ordering: if (!result && decoration) PSIntentCancelTracking'),
- ('Tweak.xm','if (decoration) PSIntentCancelTracking(&decoration->psIntent);\n    PSUpdate(self,NO);','PSUpdate(self,NO);','ordering: PSIntentCancelTracking'),
- ('PSTransitionIntent.h','s->trackingDepth=0; PSIntentClear(s);','PSIntentClear(s);','cancel depth'),
  ('PSRenderer.h','[keys addObject:@(rtl)];','[keys addObject:@NO];','ordering: if (PSIsReferenceTheme'),
- ('PSRenderer.h','(simple && !eye345) || ringMorph','simple || ringMorph','eye rotation'),
+ ('PSRenderer.h','if (rotate && !simple && !ringMorph','if (rotate && !ringMorph','eye rotation'),
  ('prefs/PSPrefs.m','PSIsReferenceTheme(theme) ? PSRefDiameter(theme) : 27.0;','27.0;','ordering: PSIsReferenceTheme(theme) ? PSRefDiameter'),
  ('prefs/PSPrefs.m','self.previewStageHeightConstraint.constant = fit.height;','self.previewStageHeightConstraint.constant = 136;','ordering: self.previewStageHeightConstraint.constant'),
  ('prefs/PSPrefs.m','snapshot[@"enabled"] = @YES;','snapshot[@"enabled"] = @YES; PSWritePrefs(snapshot);','Preview must not persist'),
  ('PSTheme.h','@"purple", @"blue",','@"blue", @"purple",','legacy order'),
  ('PSReferenceThemes.h','ids=@[@"ref_pixel",','ids=@[@"ref_ring",','new theme order'),
  ('PSReferenceData.h','// pixel 0 track','// cat 0 track','scene order'),
- ('control','Version: 0.2.8','Version: 0.2.8\nVersion: 0.2.6','version field'),
+ ('control','Version: 0.2.9','Version: 0.2.9\nVersion: 0.2.6','version field'),
  ('PSReferenceRenderer.inc','// Reference artwork','// Other artwork','source hash'),
 ]
 with tempfile.TemporaryDirectory() as td:

@@ -46,7 +46,7 @@ root="$stage/unpacked"
 dpkg-deb --raw-extract "${packages[0]}" "$root"
 chmod 0644 "$root/${PREFIX}Library/libSandy/PengSwitch_ReadOnly.plist"
 cd "$stage/result"
-DEB="com.penggg.dynamicswitch_0.2.8_${ARCH}.deb"
+DEB="com.penggg.dynamicswitch_0.2.9_${ARCH}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$DEB"
 # Validate against an independent, clean prepared tree, not .theos output.
 python3 -B "$BASE/verify_deb027.py" --scheme "$SCHEME" "$DEB" --store-icon "$ICON" > verification.json

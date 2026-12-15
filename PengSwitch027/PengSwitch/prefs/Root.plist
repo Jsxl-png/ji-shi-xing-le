@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>title</key><string>鹏的动态开关</string>
+    <key>items</key>
+    <array>
+        <!-- Unused compatibility resource. PSPrefsController presents all controls directly. -->
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>鹏的动态开关 · 鹏gg</string>
+            <key>footerText</key><string>启用开关、交互预览、12 款主题、动态周期及四个素材位置均直接显示在插件首页，无二级菜单。默认关闭；预览不会修改启用设置。作用于允许加载插件的 App 中常见标准 UISwitch，不保证 App 自绘开关或控制中心。需要兼容的越狱与插件注入环境，不代表所有机型、iOS 版本均已实测或有可用越狱。</string>
+        </dict>
+    </array>
+</dict>
+</plist>

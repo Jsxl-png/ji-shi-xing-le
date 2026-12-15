@@ -1,0 +1,27 @@
+{
+  "source_sha256": "7c22354b0efca87fb98a06e457f6f8c8536d164a850860e6e882ff910797e378",
+  "ids": [
+    "ref_pixel",
+    "ref_circuit",
+    "ref_orbit",
+    "ref_vinyl",
+    "ref_cat",
+    "ref_ion",
+    "ref_lens",
+    "ref_iris",
+    "ref_bunny",
+    "ref_dots",
+    "ref_onoff",
+    "ref_yesno",
+    "ref_square",
+    "ref_liquid",
+    "ref_teeth",
+    "ref_crystal",
+    "ref_tunnel"
+  ],
+  "themes": 17,
+  "scenes": 68,
+  "primitives": 1085,
+  "groups": 187,
+  "path_scalars": 4438
+}

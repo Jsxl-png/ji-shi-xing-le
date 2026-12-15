@@ -1,0 +1,6 @@
+.theos/
+packages/
+obj/
+.DS_Store
+prefs/generated/
+__pycache__/

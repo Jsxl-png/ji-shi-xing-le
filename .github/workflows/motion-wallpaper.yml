@@ -78,6 +78,10 @@ jobs:
           # macos-15 Intel images may retain the legacy OpenSSL 1.1 link;
           # unlink only that preinstalled link so Homebrew can finish linking
           # the OpenSSL 3 dependency used while building ldid/dpkg.
+          legacy_openssl_link="$(readlink /usr/local/bin/openssl 2>/dev/null || true)"
+          if [[ "$legacy_openssl_link" == "/usr/local/opt/openssl@1.1/bin/openssl" ]]; then
+            rm -f /usr/local/bin/openssl
+          fi
           brew unlink openssl@1.1 || true
           brew install ldid xz dpkg make
       - name: Install pinned native Theos and SDK 16.5 source

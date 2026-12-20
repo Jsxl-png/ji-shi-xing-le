@@ -73,7 +73,13 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Install build tools
-        run: brew install ldid xz dpkg make
+        run: |
+          set -euo pipefail
+          # macos-15 Intel images may retain the legacy OpenSSL 1.1 link;
+          # unlink only that preinstalled link so Homebrew can finish linking
+          # the OpenSSL 3 dependency used while building ldid/dpkg.
+          brew unlink openssl@1.1 || true
+          brew install ldid xz dpkg make
       - name: Install pinned native Theos and SDK 16.5 source
         run: |
           set -euo pipefail

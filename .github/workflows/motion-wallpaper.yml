@@ -88,6 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           git clone --no-checkout https://github.com/roothide/theos.git "$THEOS"
+          git -C "$THEOS" fetch --no-tags origin "$THEOS_COMMIT"
           git -C "$THEOS" checkout --detach "$THEOS_COMMIT"
           test "$(git -C "$THEOS" rev-parse HEAD)" = "$THEOS_COMMIT"
           git -C "$THEOS" submodule sync --recursive
@@ -99,6 +100,7 @@ jobs:
           git clone --no-checkout --filter=blob:none https://github.com/theos/sdks.git "$SDK_SOURCE"
           git -C "$SDK_SOURCE" sparse-checkout init --cone
           git -C "$SDK_SOURCE" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$SDK_SOURCE" fetch --no-tags origin "$SDK_COMMIT"
           git -C "$SDK_SOURCE" checkout --detach "$SDK_COMMIT"
           test "$(git -C "$SDK_SOURCE" rev-parse HEAD)" = "$SDK_COMMIT"
           test -f "$SDK_SOURCE/iPhoneOS16.5.sdk/SDKSettings.plist"
@@ -119,6 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           git clone --no-checkout https://github.com/opa334/libSandy.git "$RUNNER_TEMP/libSandy"
+          git -C "$RUNNER_TEMP/libSandy" fetch --no-tags origin "$LIBSANDY_HEADER_COMMIT"
           git -C "$RUNNER_TEMP/libSandy" checkout --detach "$LIBSANDY_HEADER_COMMIT"
           test "$(git -C "$RUNNER_TEMP/libSandy" rev-parse HEAD)" = "$LIBSANDY_HEADER_COMMIT"
           mkdir -p "$THEOS/lib/iphone/rootless" "$THEOS/lib/iphone/roothide" "$THEOS/include"

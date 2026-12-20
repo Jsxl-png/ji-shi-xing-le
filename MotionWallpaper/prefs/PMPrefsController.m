@@ -13,6 +13,15 @@
 #import "../PMDiagnostics.h"
 
 // PM_DIAGNOSTIC_NATIVE_BEGIN: scalar parsing/notify helpers also exercised off-device.
+// Contract offsets deliberately do not depend on the runtime's choice of macro names.
+enum { PMDiagnosticV3 = 3, PMDiagnosticHomeABase = 68, PMDiagnosticHomeBBase = 132,
+       PMDiagnosticHomeMeta = 196, PMDiagnosticV3ExtraCount = 197,
+       PMDiagnosticV3TokenCount = 206 };
+typedef char PMDiagnosticV3WireSize[(PM_DIAG_VERSION == PMDiagnosticV3 &&
+    PM_DIAG_EXTRA_COUNT == PMDiagnosticV3ExtraCount && PM_DIAG_TOKEN_COUNT == PMDiagnosticV3TokenCount &&
+    PM_DIAG_HISTORY_CAPACITY == 64 && PM_DIAG_HOME_HISTORY_CAPACITY == 64 &&
+    PM_DIAG_EXTRA_HOME_A_BASE == PMDiagnosticHomeABase && PM_DIAG_EXTRA_HOME_B_BASE == PMDiagnosticHomeBBase &&
+    PM_DIAG_EXTRA_HOME_META == PMDiagnosticHomeMeta) ? 1 : -1];
 typedef struct {
     uint64_t runtime;
     uint64_t scenes[PM_DIAG_SCENE_COUNT];
@@ -49,26 +58,85 @@ static int PMDiagnosticReadSnapshot(const int tokens[PM_DIAG_TOKEN_COUNT], uint6
     for (unsigned i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
         if (notify_get_state(tokens[i+2],&snapshot->scenes[i]) != NOTIFY_STATUS_OK) return PMDiagnosticSceneReadFailed;
     }
-    // All 68 extras, including all 64 physical ring slots, are mandatory.
+    // All 197 extras, including every physical A/B slot and both metadata words, are required.
     for (unsigned i = 0; i < PM_DIAG_EXTRA_COUNT; ++i) {
         if (notify_get_state(tokens[i+9],&snapshot->extras[i]) != NOTIFY_STATUS_OK) return PMDiagnosticExtraReadFailed;
     }
     if (notify_get_state(tokens[8],&after) != NOTIFY_STATUS_OK || after != nonce || before != after) return PMDiagnosticPending;
-    if ((snapshot->runtime & UINT64_C(255)) != PM_DIAG_VERSION || !(snapshot->runtime & PM_DIAG_INJECTED)) return PMDiagnosticIncompatible;
+    // An old runtime must not pass even if someone accidentally builds with a v2 header.
+    if ((snapshot->runtime & UINT64_C(255)) != PMDiagnosticV3 || !(snapshot->runtime & PM_DIAG_INJECTED)) return PMDiagnosticIncompatible;
     return PMDiagnosticComplete;
 }
 static int PMDiagnosticHistoryLayout(uint64_t meta, unsigned *count, unsigned *start, uint32_t *sequence) {
     const uint64_t allowed = UINT64_C(0x0000ffffffff3f7f);
     unsigned n = (unsigned)(meta & 127), next = (unsigned)((meta >> 8) & 63);
+    uint32_t total = (uint32_t)(meta >> 16);
     if ((meta & ~allowed) || n > PM_DIAG_HISTORY_CAPACITY) return 0;
+    // Before filling, slots must be 0..n-1; after filling, next follows total
+    // until saturation. At UINT32_MAX the cursor keeps moving, so do not infer it.
+    if (n < PM_DIAG_HISTORY_CAPACITY ? (total != n || next != n) :
+        (total < PM_DIAG_HISTORY_CAPACITY || (total != UINT32_MAX && next != total % PM_DIAG_HISTORY_CAPACITY))) return 0;
     *count = n; *start = (next + PM_DIAG_HISTORY_CAPACITY - n) % PM_DIAG_HISTORY_CAPACITY;
-    *sequence = (uint32_t)(meta >> 16);
+    *sequence = total;
     return 1;
 }
 static int PMDiagnosticEventValid(uint64_t word) {
     unsigned scene = (unsigned)(word & 7), event = (unsigned)((word >> 3) & 31);
     return scene <= 6 && event >= PMDiagEventReconcile && event <= PMDiagEventNoncurrentIgnored &&
         ((word >> 8) & 255) <= PMDiagGateControlCover && ((word >> 16) & 255) <= PMDiagMountWindowSet;
+}
+static int PMDiagnosticHomePairValid(uint64_t a, uint64_t b) {
+    unsigned event = (unsigned)((a >> 3) & 31);
+    if (!PMDiagnosticEventValid(a) || (a & 7) != 4 ||
+        (event != PMDiagEventReconcile && event != PMDiagEventSafety)) return 0;
+    if ((b & UINT64_C(0x0000ffc000000000)) || !(b & PM_DIAG_BIT(36)) || (b & 3) == 3 ||
+        (uint16_t)(b >> 48) != (uint16_t)(a >> 32)) return 0;
+    unsigned currentKind = (unsigned)((b >> 32) & 3), canonicalKind = (unsigned)((b >> 34) & 3);
+    if (!!(b & PM_DIAG_BIT(15)) != !!currentKind || !!(b & PM_DIAG_BIT(14)) != !!canonicalKind) return 0;
+    if ((b & PM_DIAG_BIT(16)) && (!(b & PM_DIAG_BIT(14)) || !(b & PM_DIAG_BIT(15)))) return 0;
+    if ((b & PM_DIAG_BIT(17)) && !(b & PM_DIAG_BIT(15))) return 0;
+    if ((b & (PM_DIAG_BIT(18) | PM_DIAG_BIT(19) | PM_DIAG_BIT(21))) && !(b & PM_DIAG_BIT(17))) return 0;
+    if ((b & (PM_DIAG_BIT(22) | PM_DIAG_BIT(23))) && !(b & PM_DIAG_BIT(21))) return 0;
+    return 1;
+}
+static const char *PMDiagnosticBoolean(uint64_t value, unsigned bit, int known) {
+    return !known ? "unknown" : (value & PM_DIAG_BIT(bit)) ? "yes" : "no";
+}
+static const char *PMDiagnosticFrontResult(uint64_t value) {
+    static const char *const names[] = { "unknown", "nil", "explicitSpringBoardHome", "other/unrecognized" };
+    return names[(value >> 2) & 3];
+}
+static const char *PMDiagnosticControllerKind(unsigned kind) {
+    static const char *const names[] = { "0:unknown", "1:SBHomeScreenVC", "2:SBIconController", "3:otherUIViewController" };
+    return names[kind & 3];
+}
+// This exact scalar formatter is used by UIKit and the extracted-C tests.
+// Identity is boolean only: unavailable pointers/views do not become false equality/no-host.
+static int PMDiagnosticHomeSummary(char *out, size_t size, uint64_t a, uint64_t b) {
+    if (!PMDiagnosticHomePairValid(a,b)) return snprintf(out,size,"malformed Home A/B pair; rejected (not empty)");
+    int canonical = !!(b & PM_DIAG_BIT(14)), current = !!(b & PM_DIAG_BIT(15));
+    int loaded = current && !!(b & PM_DIAG_BIT(17)), scene = !!(b & PM_DIAG_BIT(21));
+    static const char *const sources[] = { "none", "SpringBoard", "workspace" };
+    return snprintf(out,size,
+        "B contextLow48=0x%012llx (raw bitdata; availability-qualified interpretations below)\n"
+        "joint front: source=%s result=%s frontGetter=%s bundleGetter=%s rawHome=%s\n"
+        "canonical/current identity: typedGetter=%s canonicalKnown=%s canonicalKind=%s currentKnown=%s currentKind=%s equal=%s\n"
+        "current view: loaded=%s registeredHomeOwner=%s visible=%s lifecycleFlag=%s\n"
+        "windowScene: known=%s foregroundActive=%s equalsHomeInactiveScene=%s; screen: known=%s on=%s\n"
+        "lock: getter=%s lockedOrUnknown(raw)=%s interpreted=%s; CC: getter=%s presentedOrUnknown(raw)=%s interpreted=%s latch=%s viewVisible=%s\n"
+        "conditions: controlCover=%s lockCover=%s aggregateHome=%s sceneEnabled=%s selected=%s fileOK=%s freshReconcile=%s actualFrontEventSincePreviousCapture=%s\n",
+        (unsigned long long)(b & UINT64_C(0x0000ffffffffffff)),
+        sources[b & 3],PMDiagnosticFrontResult(b),PMDiagnosticBoolean(b,4,1),PMDiagnosticBoolean(b,5,1),PMDiagnosticBoolean(b,12,1),
+        PMDiagnosticBoolean(b,13,1),PMDiagnosticBoolean(b,14,1),PMDiagnosticControllerKind((unsigned)(b >> 34)),
+        PMDiagnosticBoolean(b,15,1),PMDiagnosticControllerKind((unsigned)(b >> 32)),PMDiagnosticBoolean(b,16,canonical && current),
+        PMDiagnosticBoolean(b,17,current),PMDiagnosticBoolean(b,18,loaded),PMDiagnosticBoolean(b,19,loaded),PMDiagnosticBoolean(b,20,1),
+        PMDiagnosticBoolean(b,21,1),PMDiagnosticBoolean(b,22,scene),PMDiagnosticBoolean(b,23,scene),
+        PMDiagnosticBoolean(b,24,1),PMDiagnosticBoolean(b,25,!!(b & PM_DIAG_BIT(24))),
+        PMDiagnosticBoolean(b,6,1),PMDiagnosticBoolean(b,7,1),
+        !(b & PM_DIAG_BIT(6)) || (b & PM_DIAG_BIT(7)) ? "locked-or-unknown" : "unlocked",
+        PMDiagnosticBoolean(b,8,1),PMDiagnosticBoolean(b,9,1),PMDiagnosticBoolean(b,9,!!(b & PM_DIAG_BIT(8))),PMDiagnosticBoolean(b,10,1),PMDiagnosticBoolean(b,11,1),
+        PMDiagnosticBoolean(b,26,1),PMDiagnosticBoolean(b,27,1),PMDiagnosticBoolean(b,28,1),PMDiagnosticBoolean(b,29,1),PMDiagnosticBoolean(b,30,1),PMDiagnosticBoolean(b,31,1),
+        PMDiagnosticBoolean(b,36,1),PMDiagnosticBoolean(b,37,1));
 }
 static int PMDiagnosticSnapshotAge(uint64_t runtime, uint64_t age, uint32_t *seconds) {
     uint32_t last = (uint32_t)age, request = (uint32_t)(age >> 32);
@@ -106,9 +174,47 @@ static NSString *PMDiagnosticEventName(unsigned code) {
 static NSString *PMDiagnosticSceneName(unsigned scene) {
     return scene < PM_DIAG_SCENE_COUNT ? PMSceneTitle(PMScenes()[scene]) : (scene == 6 ? @"全局" : @"未知场景");
 }
+static void PMDiagnosticAppendHomeHistory(NSMutableString *text, NSArray<NSNumber *> *extras) {
+    unsigned count = 0, start = 0;
+    uint32_t sequence = 0;
+    uint64_t meta = extras[PMDiagnosticHomeMeta].unsignedLongLongValue;
+    [text appendString:@"\nHome 联合上下文专用ring（v3，至多64项；独立于旧通用ring；按物理槽元数据 oldest→newest）\n"];
+    if (!PMDiagnosticHistoryLayout(meta,&count,&start,&sequence)) {
+        [text appendString:@"Home metadata格式错误（保留位/count/next/fullsequence）；拒绝解析，不推断为空。\n"];
+        return;
+    }
+    [text appendFormat:@"count=%u startSlot=%u fullsequence=%u（32位饱和，非唯一ID）\n",count,start,sequence];
+    if (!count) [text appendString:@"无保留Home联合样本；不是没有宿主/未注入的证据。\n"];
+    for (unsigned n = 0; n < count; ++n) {
+        unsigned slot = (start+n) % PM_DIAG_HISTORY_CAPACITY;
+        uint64_t a = extras[PMDiagnosticHomeABase+slot].unsignedLongLongValue;
+        uint64_t b = extras[PMDiagnosticHomeBBase+slot].unsignedLongLongValue;
+        if (!PMDiagnosticHomePairValid(a,b)) {
+            [text appendFormat:@"#%u slot%u Home A/B格式错误（scene/event/gate/mount/context保留位/可用性/pairtag）；拒绝该条，不推断为空。\n",n+1,slot];
+            continue;
+        }
+        unsigned gate = (unsigned)((a >> 8) & 255), mount = (unsigned)((a >> 16) & 255);
+        unsigned seconds = (unsigned)(a >> 48), seq = (unsigned)((a >> 32) & 65535);
+        NSString *stamp = seconds == 65535 ? @"t≥65535s（饱和，年龄unknown）" : [NSString stringWithFormat:@"t=%us（相对基线，非年龄）",seconds];
+        [text appendFormat:@"#%u slot%u Home %@ %@ seq16=%u pairtag=%u gate%u:%@ mount%u:%@\n"
+            "A: owner%@ life%@ visible%@ eligible%@ tried%@ mounted%@ player%@ retired%@\n",
+            n+1,slot,PMDiagnosticEventName((unsigned)((a >> 3) & 31)),stamp,seq,(unsigned)(b >> 48),
+            gate,PMDiagnosticGateName(gate),mount,PMDiagnosticMountName(mount),
+            PMDiagnosticYes(a,24),PMDiagnosticYes(a,25),PMDiagnosticYes(a,26),PMDiagnosticYes(a,27),
+            PMDiagnosticYes(a,28),PMDiagnosticYes(a,29),PMDiagnosticYes(a,30),PMDiagnosticYes(a,31)];
+        char summary[2048];
+        int length = PMDiagnosticHomeSummary(summary,sizeof(summary),a,b);
+        if (length < 0 || (size_t)length >= sizeof(summary)) [text appendString:@"联合上下文格式化失败；不作状态结论。\n"];
+        else [text appendFormat:@"%s",summary];
+    }
+}
+
 static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *scenes, NSArray<NSNumber *> *extras) {
     if (scenes.count != PM_DIAG_SCENE_COUNT || extras.count != PM_DIAG_EXTRA_COUNT)
         return @"诊断状态不完整；拒绝把缺失字段解释为关闭或未注入。";
+    if ((runtime & UINT64_C(255)) != PMDiagnosticV3 || !(runtime & PM_DIAG_INJECTED))
+        return @"仅接受完整v3运行响应；拒绝v2混用，不推断未注入或关闭。";
+    if (runtime & ~UINT64_C(0x01ffff3fffffffff)) return @"runtime保留位非零：拒绝解析未知格式。";
     uint64_t context = extras[PM_DIAG_EXTRA_CONTEXT].unsignedLongLongValue;
     uint64_t caps = extras[PM_DIAG_EXTRA_CAPABILITIES].unsignedLongLongValue;
     uint64_t meta = extras[PM_DIAG_EXTRA_HISTORY_META].unsignedLongLongValue;
@@ -129,7 +235,6 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
         PMDiagnosticYes(runtime,16),PMDiagnosticYes(runtime,17),PMDiagnosticYes(runtime,18),PMDiagnosticYes(runtime,19),PMDiagnosticYes(runtime,20),
         PMDiagnosticYes(runtime,52),PMDiagnosticYes(runtime,53),PMDiagnosticYes(runtime,54),PMDiagnosticYes(runtime,55),PMDiagnosticYes(runtime,56),
         PMDiagnosticYes(runtime,22),PMDiagnosticYes(runtime,23),PMDiagnosticYes(runtime,21)];
-    if (runtime & ~UINT64_C(0x01ffff3fffffffff)) [text appendString:@"runtime保留位非零：格式错误/未知。\n"];
     if (PMDiagnosticSnapshotAge(runtime,extras[PM_DIAG_EXTRA_AGE].unsignedLongLongValue,&age))
         [text appendFormat:@"快照距末次reconcile缓存：%u秒（不是事件年龄）\n",age];
     else [text appendString:@"快照年龄：unknown（未ready、无可确认reconcile、基线零、时钟饱和或倒序）\n"];
@@ -138,7 +243,7 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
     if (!contextValid) [text appendString:@"context格式错误/未知；以下current owner字段不可判定。\n"];
     else {
         NSArray<NSString *> *sources = @[@"none",@"SpringBoard",@"workspace"];
-        NSArray<NSString *> *results = @[@"unknown",@"nil",@"Home",@"other/未识别"];
+        NSArray<NSString *> *results = @[@"unknown",@"nil",@"explicitSpringBoardHome",@"other/未识别"];
         NSString *lock = !(context & PM_DIAG_BIT(6)) ? @"unknown（getter不可用）" :
             ((context & PM_DIAG_BIT(7)) ? @"锁定或unknown" : @"未锁定");
         [text appendFormat:@"上下文：锁=%@；前台来源=%@ 结果=%@\n前台getter/bundle getter可用=%@/%@；raw Home条件=%@\n"
@@ -152,6 +257,10 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
     for (NSUInteger i = 0; i < PM_DIAG_SCENE_COUNT; ++i) {
         uint64_t state = scenes[i].unsignedLongLongValue;
         unsigned gate = (unsigned)PM_DIAG_SCENE_GATE(state), mount = (unsigned)PM_DIAG_SCENE_MOUNT(state);
+        if ((state >> 56) || gate > PMDiagGateControlCover || mount > PMDiagMountWindowSet) {
+            [text appendFormat:@"\n%@：scene保留位/gate/mount格式错误；拒绝该场景解码。\n",PMDiagnosticSceneName((unsigned)i)];
+            continue;
+        }
         [text appendFormat:@"\n%@：开%@ 选%@ fileOK%@\n宿主曾见%@ 聚合host可见%@ eligible%@ mounted%@\n"
             "player%@ playerReady%@ layerReady%@ rate>0%@ failed%@\n"
             "imageDecoded%@ loading%@ audioWinner%@ mountRejected%@ decoderLimited%@ waiting%@ paused%@\n"
@@ -164,7 +273,6 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
             PMDiagnosticYes(state,17),PMDiagnosticYes(state,18),PMDiagnosticYes(state,19),PMDiagnosticYes(state,20),PMDiagnosticYes(state,21),
             PMDiagnosticYes(state,22),PMDiagnosticYes(state,23),gate,PMDiagnosticGateName(gate),mount,PMDiagnosticMountName(mount),
             (unsigned long long)PM_DIAG_SCENE_ERROR(state),(unsigned long long)PM_DIAG_SCENE_ERRNO(state)];
-        if (state >> 56) [text appendString:@"scene保留位非零：格式错误/未知。\n"];
         if (contextValid) {
             [text appendFormat:@"实际current owner：known%@ visible%@；生命周期%@\n",
                 PMDiagnosticYes(context,(unsigned)(32+i)),PMDiagnosticYes(context,(unsigned)(24+i)),
@@ -198,6 +306,11 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
                 PMDiagnosticYes(word,28),PMDiagnosticYes(word,29),PMDiagnosticYes(word,30),PMDiagnosticYes(word,31)];
         }
     }
+    PMDiagnosticAppendHomeHistory(text,extras);
+    [text appendString:@"\n联合上下文说明（适用于所有context）：rawHome是现有前台分类器原结果；nil与explicitSpringBoardHome分别展示，nil=>Home未经过独立验证，不能将rawHome当作真实桌面证明。\n"
+        "Home A/B为同一次reconcile末尾的顺序采样（包括gate13等拒绝），不是系统原子快照或每个宿主原子准入。身份只显示布尔/known与class-kind枚举；缺失canonical/current/view时相关比较为unknown，不推断不相等或无宿主。\n"
+        "freshReconcile仅表示本次顺序采样；actualFrontEventSincePreviousCapture只表示捕获间观察到实际前台回调，可能缺失、合并、延后或与生命周期重排，不能据此恢复完整系统事件时序。\n"
+        "B的高16位仅校验与A的seq16配对；回绕/饱和后不是唯一身份。新旧ring均只按各自物理槽metadata顺序展示，不以seq16/fullsequence/时间排序或跨ring强行拼接。\n"];
     [text appendString:@"\n生命周期行的gate/mount/eligible/player来自上一份reconcile缓存；owner/life/visible是事件时采样。随后reconcile或Safety行才是新计算，不是同一owner的原子准入记录。\n"
         "场景位是多个宿主的聚合OR，可能同时mounted与mountRejected；不能把理由归给每个宿主。启动时保留typed已加载owner的几何可见性接管例外。\n"
         "seq16会回绕；历史顺序只依ring元数据，不以序号或时间排序。时间65535饱和后不能算精确年龄。\n"
@@ -246,7 +359,7 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
         [self finishMessage:@"运行时已响应，但场景诊断状态不完整；请稍后手动重试。"]; return;
     }
     if (result == PMDiagnosticExtraReadFailed) {
-        [self finishMessage:@"v2扩展诊断状态不完整；68项均为必需，拒绝降级或把缺失解释为关闭。请手动重试。"]; return;
+        [self finishMessage:@"v3扩展诊断状态不完整；197项均为必需，拒绝降级或把缺失解释为关闭。请手动重试。"]; return;
     }
     if (result != PMDiagnosticComplete) {
         [self finishMessage:@"收到不兼容或不完整的运行诊断响应，不能据此判断背景运行状态。"]; return;
@@ -268,7 +381,7 @@ static NSString *PMDiagnosticDescription(uint64_t runtime, NSArray<NSNumber *> *
     if (registered) registered = notify_register_dispatch(PM_DIAG_RESPONSE,&_tokens[8],dispatch_get_main_queue(),^(__unused int token) {
         [weakSelf readResponse];
     }) == NOTIFY_STATUS_OK;
-    if (!registered) { [self finishMessage:@"无法建立完整v2运行诊断通知通道（含必需扩展）；拒绝降级，未修改任何素材或设置。"]; return; }
+    if (!registered) { [self finishMessage:@"无法建立完整v3运行诊断通知通道（含必需扩展）；拒绝降级，未修改任何素材或设置。"]; return; }
     arc4random_buf(&_nonce,sizeof(_nonce)); if (!_nonce) _nonce = 1;
     if (notify_set_state(_tokens[0],_nonce) != NOTIFY_STATUS_OK || notify_post(PM_DIAG_REQUEST) != NOTIFY_STATUS_OK) {
         [self finishMessage:@"运行诊断请求发送失败，无法判断注入或背景状态。"]; return;
@@ -696,7 +809,7 @@ static BOOL PMPresentImportResults(PMImportResults *results, UIViewController *c
         NSBundle *bundle = [NSBundle bundleForClass:PMPrefsController.class];
         NSString *version = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"—";
         NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"—";
-        return [NSString stringWithFormat:@"鹏gg · %@ build%@\n独立插件，不读取或迁移其他插件的设置。仅选择所需视频即可，无需授予完整相册权限。播放声音可能影响其他音频。",version,build];
+        return [NSString stringWithFormat:@"鹏gg · %@ build%@ · 诊断实验版（非修复声明）\n独立插件，不读取或迁移其他插件的设置。仅选择所需视频即可，无需授予完整相册权限。播放声音可能影响其他音频。",version,build];
     }
     return nil;
 }

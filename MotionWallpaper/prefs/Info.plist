@@ -8,8 +8,8 @@
     <key>CFBundleIdentifier</key><string>com.penggg.motionwallpaper.prefs</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.4</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>0.1.5</string>
+    <key>CFBundleVersion</key><string>6</string>
     <key>CFBundleIconFile</key><string>icon.png</string>
     <key>NSHumanReadableCopyright</key><string>作者：鹏gg</string>
     <key>NSPrincipalClass</key><string>PMPrefsController</string>
